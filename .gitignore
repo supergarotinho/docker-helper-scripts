@@ -1,0 +1,22 @@
+# Cache e artefatos temporários
+.cache/
+*.log
+
+# Ambiente local
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+
+# Editores e sistema operacional
+.DS_Store
+.idea/
+.vscode/
+*.swp
