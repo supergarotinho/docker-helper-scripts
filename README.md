@@ -105,12 +105,86 @@ não é recriado se o operador o removeu de propósito.
 O script nunca derruba o stack: qualquer erro é reportado como aviso e o
 código de saída é sempre `0`.
 
+## Releases
+
+Os scripts são publicados nas [releases](https://github.com/supergarotinho/docker-helper-scripts/releases)
+deste repo. Cada release tem uma tag `vX.Y.Z` e traz os scripts como anexos,
+prontos para baixar.
+
+### Como publicar uma release
+
+A release é feita pelo workflow
+[`.github/workflows/release.yml`](.github/workflows/release.yml). Ele roda o
+lint, a suíte de testes e só então publica os arquivos, então uma release só
+existe quando o código está com o lint limpo e os testes passando.
+
+O jeito normal é criar a tag e enviá-la:
+
+```bash
+git tag -a v1.0.0 -m "v1.0.0"
+git push origin v1.0.0
+```
+
+O workflow também pode ser disparado na mão pela aba **Actions**, informando a
+tag que deve ser publicada. A opção **dry run** faz todo o trabalho (lint,
+testes e o empacotamento) sem criar a release.
+
+### O que tem em cada release
+
+| Arquivo | O que é |
+| --- | --- |
+| `init.sh` | script que cria as redes e os volumes externos e restaura o backup |
+| `dockmon_configure_host.py` | script que aponta o host local do dockmon para o socket-proxy |
+| `docker-helper.env.example` | exemplo do arquivo de configuração do stack |
+| `docker-helper-scripts-vX.Y.Z.tar.gz` | todos os scripts juntos |
+| `checksums.txt` | sha256 de cada arquivo da release |
+
+### Baixando os scripts
+
+De uma versão específica:
+
+```bash
+curl --fail --location --output init.sh \
+	"https://github.com/supergarotinho/docker-helper-scripts/releases/download/v1.0.0/init.sh"
+```
+
+Da release mais recente, sem fixar a tag:
+
+```bash
+curl --fail --location --output init.sh \
+	"https://github.com/supergarotinho/docker-helper-scripts/releases/latest/download/init.sh"
+```
+
+E o exemplo do arquivo de configuração:
+
+```bash
+curl --fail --location --output docker-helper.env \
+	"https://github.com/supergarotinho/docker-helper-scripts/releases/latest/download/docker-helper.env.example"
+```
+
+> A url `releases/latest/download/<arquivo>` entrega sempre a release mais
+> recente, então o conteúdo dela muda quando uma release nova é publicada.
+> Quem precisa do mesmo conteúdo sempre (num deploy automatizado, por exemplo)
+> deve fixar a tag: `releases/download/<tag>/<arquivo>`.
+
+### Conferindo o download
+
+Cada release publica um `checksums.txt` com o sha256 dos arquivos. Para
+conferir:
+
+```bash
+curl --fail --location --output checksums.txt \
+	"https://github.com/supergarotinho/docker-helper-scripts/releases/latest/download/checksums.txt"
+sha256sum --check --ignore-missing checksums.txt
+```
+
 ## Como usar em outro repo
 
-### 1. Baixar os scripts para a pasta `cache`
+### 1. Baixar os scripts da release
 
-O jeito mais simples é um script `prepare.sh` no repo consumidor, que baixa
-os scripts deste repo para uma pasta `cache/` (que não é versionada):
+Os scripts são publicados nas [releases](https://github.com/supergarotinho/docker-helper-scripts/releases)
+deste repo. O jeito mais simples é um script `prepare.sh` no repo consumidor,
+que baixa os scripts da release para uma pasta `cache/` (que não é versionada):
 
 ```bash
 #!/usr/bin/env bash
@@ -118,17 +192,24 @@ os scripts deste repo para uma pasta `cache/` (que não é versionada):
 
 set -eufo pipefail
 
-HELPER_SCRIPTS_REPO="supergarotinho/docker-helper-scripts"
-HELPER_SCRIPTS_REF="main"
-HELPER_SCRIPTS_BASE_URL="https://raw.githubusercontent.com/${HELPER_SCRIPTS_REPO}/${HELPER_SCRIPTS_REF}"
-CACHE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cache"
+REPO="supergarotinho/docker-helper-scripts"
+
+# "latest" é a release mais recente. Fixe uma tag (ex: v1.0.0) quando o
+# deploy precisa ser sempre o mesmo.
+VERSION="${VERSION:-latest}"
+
+# Com a tag a url entrega sempre aquela versão. Para a release mais recente
+# use "https://github.com/${REPO}/releases/latest/download".
+BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+
+CACHE_DIR="${(cd "${(dirname "${{BASH_SOURCE[0]}")" && pwd)/cache"
 
 mkdir -p "${CACHE_DIR}"
 
 for script in init.sh dockmon_configure_host.py; do
 	curl --silent --show-error --fail --location \
 		--output "${CACHE_DIR}/${script}" \
-		"${HELPER_SCRIPTS_BASE_URL}/${script}"
+		"${BASE_URL}/${script}"
 	chmod +x "${CACHE_DIR}/${script}"
 done
 ```
@@ -139,12 +220,24 @@ E a pasta `cache/` no `.gitignore`:
 cache/
 ```
 
+O [local-proxy](https://github.com/supergarotinho/local-proxy) tem um
+`prepare.sh` mais completo, que também confere o sha256 dos arquivos
+baixados com o `checksums.txt` publicado na release. Ele serve de
+referência para quem quiser o mesmo.
+
 ### 2. Criar o arquivo de configuração
 
 Copie o exemplo para a raiz do repo consumidor:
 
 ```bash
 cp docker-helper.env.example docker-helper.env
+```
+
+O exemplo também está na release, então dá para baixá-lo de lá:
+
+```bash
+curl --fail --location --output docker-helper.env \
+	"https://github.com/supergarotinho/docker-helper-scripts/releases/latest/download/docker-helper.env.example"
 ```
 
 Ajuste os arrays `VOLUMES` e `NETWORKS` com o que o stack usa. Quem não quiser
@@ -172,6 +265,11 @@ mise run test    # roda a suíte de testes
 mise run lint    # roda o shellcheck
 mise run list    # lista os scripts do repo
 ```
+
+O mesmo lint e os mesmos testes rodam no CI: o workflow
+[`.github/workflows/release.yml`](.github/workflows/release.yml) roda o lint e a
+suíte de testes em cada push e pull request, e publica a release quando a tag
+`vX.Y.Z` é enviada.
 
 ### Convenções
 
@@ -222,3 +320,4 @@ Um teste novo costuma seguir este esqueleto:
    código).
 5. Documente o script na tabela do começo deste README, com as variáveis de
    ambiente que ele entende.
+
