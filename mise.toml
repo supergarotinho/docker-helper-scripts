@@ -25,4 +25,5 @@ done
 
 [tasks.lint]
 description = "Roda o shellcheck nos scripts shell do repo"
-run = "shellcheck init.sh tests/helpers/test_helper.bash"
+run = "find . -type f -name '*.sh' -not -path './.git/*' -exec shellcheck {} +"
+
