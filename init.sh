@@ -57,6 +57,18 @@ DROPBOX_REFRESH_TOKEN="${DROPBOX_REFRESH_TOKEN:-}"
 DROPBOX_API_URL="${DROPBOX_API_URL:-https://api.dropboxapi.com}"
 DROPBOX_CONTENT_URL="${DROPBOX_CONTENT_URL:-https://content.dropboxapi.com}"
 
+# Endpoints do registro de imagens (docker hub).
+#
+# O init.sh confere o digest da imagem no registro (para saber se a tag
+# foi republicada) e só baixa a imagem de novo quando ele mudou.
+DOCKER_REGISTRY_URL="${DOCKER_REGISTRY_URL:-https://registry-1.docker.io}"
+DOCKER_AUTH_URL="${DOCKER_AUTH_URL:-https://auth.docker.io}"
+DOCKER_AUTH_SERVICE="${DOCKER_AUTH_SERVICE:-registry.docker.io}"
+# Os tipos de manifesto que o registro pode devolver. O digest do
+# cabeçalho "Docker-Content-Digest" é o do manifesto que o registro
+# escolheu.
+DOCKER_MANIFEST_ACCEPT="${DOCKER_MANIFEST_ACCEPT:-application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json}"
+
 # Quando INIT_ASSUME_YES=1 as perguntas do script são respondidas com "sim".
 # Útil para rodar o script em ambiente sem terminal.
 INIT_ASSUME_YES="${INIT_ASSUME_YES:-0}"
@@ -187,15 +199,19 @@ function confirm() {
 # **********************
 
 # Carrega o arquivo de configuração do stack e devolve as declarações dos
-# arrays VOLUMES e NETWORKS.
+# arrays VOLUMES, NETWORKS e IMAGES_TO_UPDATE.
 #
 # O arquivo é carregado com "source" dentro de um subshell: só as declarações
-# dos dois arrays voltam para o script, então o arquivo não consegue mexer em
+# dos três arrays voltam para o script, então o arquivo não consegue mexer em
 # mais nada do script.
 #
+# O IMAGES_TO_UPDATE é opcional: quando o arquivo não define ele, a
+# declaração volta vazia (o stack não tem imagem para atualizar).
+#
 # Devolve 0 e imprime as declarações quando está tudo certo, 1 quando o
-# VOLUMES não é um array, 2 quando o NETWORKS não é um array e 3 quando o
-# arquivo não pôde ser carregado.
+# VOLUMES não é um array, 2 quando o NETWORKS não é um array, 3 quando o
+# arquivo não pôde ser carregado e 4 quando o IMAGES_TO_UPDATE não é um
+# array.
 function config_declarations() {
 	local arquivo="$1"
 
@@ -231,6 +247,18 @@ function config_declarations() {
 			"declare -a"*) ;;
 			*) exit 2 ;;
 		esac
+
+		# O IMAGES_TO_UPDATE é opcional: um stack que não tem imagem
+		# para atualizar simplesmente não define o array.
+		if declare -p IMAGES_TO_UPDATE >/dev/null 2>&1; then
+			case "$(declare -p IMAGES_TO_UPDATE)" in
+				"declare -a"*) ;;
+				*) exit 4 ;;
+			esac
+			declare -p IMAGES_TO_UPDATE
+		else
+			printf '%s\n' "declare -a IMAGES_TO_UPDATE=()"
+		fi
 
 		declare -p VOLUMES NETWORKS
 	)
@@ -283,6 +311,7 @@ function load_stack_config() {
 		0) ;;
 		1) error_exit "o arquivo de configuração ${arquivo} precisa definir o array VOLUMES" ;;
 		2) error_exit "o arquivo de configuração ${arquivo} precisa definir o array NETWORKS" ;;
+		4) error_exit "o arquivo de configuração ${arquivo} precisa definir o array IMAGES_TO_UPDATE" ;;
 		*) error_exit "não foi possível carregar o arquivo de configuração: ${arquivo}" ;;
 	esac
 
@@ -754,6 +783,205 @@ function restore_volume() {
 }
 
 # **********************
+#   Image helpers
+# **********************
+
+# Separa o nome da imagem no repositório e na tag.
+#
+# Devolve "repo tag" (o repo vem primeiro). O nome pode ser:
+#   repo/imagem:tag   (o caso do docker hub)
+#   imagem:tag        (imagem oficial do docker hub)
+#   imagem            (sem tag: a tag é a "latest")
+#
+# O repositório das imagens oficiais do docker hub é a pasta "library".
+function split_image_name() {
+	local imagem="$1"
+	local repo tag ultima_parte
+
+	ultima_parte="${imagem##*/}"
+
+	# A tag é o que vem depois do último ":" da última parte do nome (um
+	# ":" antes da última "/" é a porta do registro, não a tag).
+	if [[ "${ultima_parte}" == *:* ]]; then
+		repo="${imagem%:*}"
+		tag="${ultima_parte##*:}"
+	else
+		repo="${imagem}"
+		tag="latest"
+	fi
+
+	if [[ "${repo}" != */* ]]; then
+		repo="library/${repo}"
+	fi
+
+	printf '%s %s\n' "${repo}" "${tag}"
+}
+
+# Pega o token de acesso do registro para o repositório.
+#
+# O token não é um secret: ele é público e vale por alguns minutos. O
+# escopo é só de leitura ("repository:<repo>:pull").
+#
+# Devolve 1 quando o registro não devolve o token.
+function registry_token() {
+	local repo="$1"
+	local url corpo token
+
+	url="${DOCKER_AUTH_URL}/token?service=${DOCKER_AUTH_SERVICE}&scope=repository:${repo}:pull"
+
+	if ! corpo="$("${CURL_BIN}" --silent --show-error --fail --location "${url}")"; then
+		return 1
+	fi
+
+	token="$(printf '%s' "${corpo}" | jq -r '.token // empty')"
+
+	if is_empty "${token}"; then
+		return 1
+	fi
+
+	printf '%s' "${token}"
+	return 0
+}
+
+# Digest do manifesto da imagem no registro (o sha256 do conteúdo).
+#
+# O digest vem no cabeçalho "Docker-Content-Digest" da resposta do
+# registro.
+#
+# Devolve 1 quando o registro não responde (ou quando a imagem não
+# existe lá).
+function remote_image_digest() {
+	local imagem="$1"
+	local repo tag token url digest
+
+	read -r repo tag <<<"$(split_image_name "${imagem}")"
+
+	if ! token="$(registry_token "${repo}")"; then
+		return 1
+	fi
+
+	url="${DOCKER_REGISTRY_URL}/v2/${repo}/manifests/${tag}"
+
+	headers_file="$(mktemp)"
+
+	if ! "${CURL_BIN}" --silent --show-error --fail --location \
+			--dump-header "${headers_file}" \
+			--output /dev/null \
+			--header "Authorization: Bearer ${token}" \
+			--header "Accept: ${DOCKER_MANIFEST_ACCEPT}" \
+			"${url}" >/dev/null 2>&1; then
+		rm -f "${headers_file}"
+		return 1
+	fi
+
+	digest="$(tr -d '\r' <"${headers_file}" \
+		| awk 'tolower($1) == "docker-content-digest:" { print $2; exit }')"
+
+	rm -f "${headers_file}"
+
+	if is_empty "${digest}"; then
+		return 1
+	fi
+
+	printf '%s' "${digest}"
+	return 0
+}
+
+# Digest da imagem local (o RepoDigest: o sha256 do manifesto que o
+# registro entregou quando a imagem foi baixada).
+#
+# Devolve 1 quando a imagem não está na máquina. Quando ela está, mas
+# não tem RepoDigest (foi construída localmente), devolve a string
+# vazia.
+function local_image_digest() {
+	local imagem="$1"
+	local repo digests
+
+	read -r repo _ <<<"$(split_image_name "${imagem}")"
+
+	if ! digests="$("${DOCKER_BIN}" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${imagem}" 2>/dev/null)"; then
+		return 1
+	fi
+
+	# O RepoDigest vem no formato "repo@sha256:...". A entrada do mesmo
+	# repositório é a que interessa (a imagem pode estar em mais de um
+	# registro). O "library/" das imagens oficiais do docker hub não
+	# aparece no RepoDigest.
+	printf '%s\n' "${digests}" | awk -v repo="${repo}" -F'@' '
+		{
+			nome = $1
+			alvo = repo
+			sub("^library/", "", nome)
+			sub("^library/", "", alvo)
+			if (nome == alvo) {
+				print $2
+				exit
+			}
+		}
+	'
+}
+
+# Atualiza a imagem do docker hub quando a tag foi republicada.
+#
+# O digest remoto (o sha256 do manifesto no registro) é comparado com o
+# digest local (o RepoDigest da imagem que está na máquina). Quando os
+# dois são iguais a imagem local já é a do registro e nada é baixado.
+# Quando são diferentes a imagem é baixada de novo (o "docker pull" de
+# uma tag que já existe traz o conteúdo novo).
+#
+# Devolve 0 quando a imagem está em dia (ou foi atualizada) e 1 quando
+# o download falhou.
+function update_image() {
+	local imagem="$1"
+	local remoto local_digest
+
+	echo_header "Imagem ${imagem}:"
+
+	if ! remoto="$(remote_image_digest "${imagem}")"; then
+		echo_warning "não foi possível ler o digest de ${imagem} no registro: a imagem não foi verificada"
+		return 0
+	fi
+
+	local_digest="$(local_image_digest "${imagem}" 2>/dev/null || true)"
+
+	if is_not_empty "${local_digest}" && [[ "${local_digest}" == "${remoto}" ]]; then
+		echo_success "já está atualizada (${remoto})"
+		return 0
+	fi
+
+	echo_arrow "atualizando (digest no registro: ${remoto})"
+
+	if ! "${DOCKER_BIN}" pull --quiet "${imagem}" >/dev/null; then
+		echo_error "não foi possível baixar a imagem ${imagem}"
+		return 1
+	fi
+
+	echo_success "imagem atualizada"
+	return 0
+}
+
+# Atualiza as imagens do stack (o array IMAGES_TO_UPDATE).
+#
+# O array é opcional: um stack sem imagem para atualizar não define ele.
+function update_images() {
+	local imagem
+
+	if ! declare -p IMAGES_TO_UPDATE >/dev/null 2>&1; then
+		return 0
+	fi
+
+	if [[ ${#IMAGES_TO_UPDATE[@]} -eq 0 ]]; then
+		return 0
+	fi
+
+	for imagem in "${IMAGES_TO_UPDATE[@]}"; do
+		if ! update_image "${imagem}"; then
+			echo_warning "a imagem ${imagem} ficou desatualizada"
+		fi
+	done
+}
+
+# **********************
 #   Main function
 # **********************
 
@@ -771,6 +999,17 @@ function main() {
 
 	load_stack_config
 
+	create_external_networks
+
+	restore_missing_volumes
+
+	update_images
+
+	return 0
+}
+
+# Cria as redes externas do stack que ainda não existem.
+function create_external_networks() {
 	echo_header "Redes externas:"
 	local network
 	for network in "${NETWORKS[@]}"; do
@@ -784,13 +1023,17 @@ function main() {
 		fi
 		echo_success "rede ${network} criada"
 	done
+}
 
-	# Só os volumes que não existiam são restaurados: os que já existem
-	# podem ter dados mais novos que o backup.
-	#
-	# Os volumes são criados só depois da confirmação (veja mais abaixo): até
-	# lá nada é criado, então um ctrl+c na pergunta não deixa volume vazio
-	# pelo caminho.
+# Cria os volumes que faltam e restaura neles o backup mais recente.
+#
+# Só os volumes que não existiam são restaurados: os que já existem
+# podem ter dados mais novos que o backup.
+#
+# Os volumes são criados só depois da confirmação (veja mais abaixo): até
+# lá nada é criado, então um ctrl+c na pergunta não deixa volume vazio
+# pelo caminho.
+function restore_missing_volumes() {
 	local -a volumes_a_criar=()
 	local volume
 	for volume in "${VOLUMES[@]}"; do

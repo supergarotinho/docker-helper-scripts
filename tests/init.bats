@@ -391,3 +391,102 @@ NETWORKS=(rede)
 	[ "$status" -ne 0 ]
 	[[ "$output" == *"não foi possível carregar o arquivo de configuração"* ]]
 }
+
+@test "o script não baixa a imagem quando o digest local é o mesmo do remoto" {
+	export STACK_IMAGES=(supergarotinho/redmine_4_1_1:latest)
+	write_stack_config_with_images "${INIT_CONFIG_FILE}"
+	export FAKE_DOCKER_REPO_DIGESTS="supergarotinho/redmine_4_1_1@sha256:igual"
+	export FAKE_REMOTE_DIGEST="sha256:igual"
+
+	run bash "${INIT_SCRIPT}"
+
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"já está atualizada"* ]]
+	! grep -q "pull supergarotinho/redmine_4_1_1:latest" "${FAKE_DOCKER_LOG}"
+}
+
+@test "o script baixa a imagem quando o digest do registro é diferente do local" {
+	export STACK_IMAGES=(supergarotinho/redmine_4_1_1:latest)
+	write_stack_config_with_images "${INIT_CONFIG_FILE}"
+	export FAKE_DOCKER_REPO_DIGESTS="supergarotinho/redmine_4_1_1@sha256:antigo"
+	export FAKE_REMOTE_DIGEST="sha256:novo"
+
+	run bash "${INIT_SCRIPT}"
+
+	[ "$status" -eq 0 ]
+	grep -q "pull supergarotinho/redmine_4_1_1:latest" "${FAKE_DOCKER_LOG}"
+}
+
+@test "o script baixa a imagem quando ela não está na máquina" {
+	export STACK_IMAGES=(supergarotinho/redmine_4_1_1:latest)
+	write_stack_config_with_images "${INIT_CONFIG_FILE}"
+	export FAKE_DOCKER_IMAGE_EXISTS=0
+	export FAKE_REMOTE_DIGEST="sha256:novo"
+
+	run bash "${INIT_SCRIPT}"
+
+	[ "$status" -eq 0 ]
+	grep -q "pull supergarotinho/redmine_4_1_1:latest" "${FAKE_DOCKER_LOG}"
+}
+
+@test "o script avisa quando não foi possível ler o digest no registro" {
+	export STACK_IMAGES=(supergarotinho/redmine_4_1_1:latest)
+	write_stack_config_with_images "${INIT_CONFIG_FILE}"
+	export FAKE_REMOTE_DIGEST_FAIL=1
+
+	run bash "${INIT_SCRIPT}"
+
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"não foi possível ler o digest"* ]]
+	! grep -q "pull " "${FAKE_DOCKER_LOG}"
+}
+
+@test "o script avisa quando a imagem não pôde ser baixada" {
+	export STACK_IMAGES=(supergarotinho/redmine_4_1_1:latest)
+	write_stack_config_with_images "${INIT_CONFIG_FILE}"
+	export FAKE_REMOTE_DIGEST="sha256:novo"
+	export FAKE_DOCKER_FAIL_PULL=1
+
+	run bash "${INIT_SCRIPT}"
+
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"ficou desatualizada"* ]]
+}
+
+@test "o script usa as imagens do arquivo de configuração" {
+	export STACK_IMAGES=(supergarotinho/redmine_4_1_1:latest outra/imagem:1.0)
+	write_stack_config_with_images "${INIT_CONFIG_FILE}"
+	export FAKE_REMOTE_DIGEST="sha256:novo"
+
+	run bash "${INIT_SCRIPT}"
+
+	[ "$status" -eq 0 ]
+	grep -q "pull supergarotinho/redmine_4_1_1:latest" "${FAKE_DOCKER_LOG}"
+	grep -q "pull outra/imagem:1.0" "${FAKE_DOCKER_LOG}"
+}
+
+@test "o script funciona com um stack que não define o IMAGES_TO_UPDATE" {
+	# O write_stack_config da suíte não define o array.
+	run bash "${INIT_SCRIPT}"
+
+	[ "$status" -eq 0 ]
+	! grep -q "pull " "${FAKE_DOCKER_LOG}"
+}
+
+@test "o script falha quando o IMAGES_TO_UPDATE não é um array" {
+	printf 'VOLUMES=(
+	volume
+)
+
+NETWORKS=(
+	rede
+)
+
+IMAGES_TO_UPDATE=imagem
+' >"${INIT_CONFIG_FILE}"
+
+	run bash "${INIT_SCRIPT}"
+
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"precisa definir o array IMAGES_TO_UPDATE"* ]]
+}
