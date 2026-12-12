@@ -39,6 +39,10 @@ INIT_CONFIG_FILE="${BATS_TEST_TMPDIR}/docker-helper.env"
 DEFAULT_VOLUMES=(dockmon_data ntfy_cache ntfy_lib)
 DEFAULT_NETWORKS=(traefik_proxy)
 
+# Imagens padrão da suíte (o array IMAGES_TO_UPDATE do arquivo de
+# configuração).
+DEFAULT_IMAGES=(supergarotinho/redmine_4_1_1:latest)
+
 # Escreve um arquivo de configuração com os arrays VOLUMES e NETWORKS.
 #
 #   write_stack_config <arquivo> [volume...]
@@ -65,6 +69,51 @@ write_stack_config() {
 		local network
 		for network in "${DEFAULT_NETWORKS[@]}"; do
 			echo "	${network}"
+		done
+		echo ")"
+	} >"${arquivo}"
+}
+
+# Escreve um arquivo de configuração com os arrays VOLUMES, NETWORKS e
+# IMAGES_TO_UPDATE.
+#
+#   write_stack_config_with_images <arquivo> [volume...]
+#
+# As imagens vêm do array STACK_IMAGES (quando ele não está setado, as
+# imagens padrão da suíte são usadas).
+write_stack_config_with_images() {
+	local arquivo="$1"
+	shift
+
+	local -a volumes=("$@")
+	if [[ ${#volumes[@]} -eq 0 ]]; then
+		volumes=("${DEFAULT_VOLUMES[@]}")
+	fi
+
+	local -a imagens=("${STACK_IMAGES[@]+"${STACK_IMAGES[@]}"}")
+	if [[ ${#imagens[@]} -eq 0 ]]; then
+		imagens=("${DEFAULT_IMAGES[@]}")
+	fi
+
+	{
+		echo "VOLUMES=("
+		local volume
+		for volume in "${volumes[@]}"; do
+			echo "	${volume}"
+		done
+		echo ")"
+		echo
+		echo "NETWORKS=("
+		local network
+		for network in "${DEFAULT_NETWORKS[@]}"; do
+			echo "	${network}"
+		done
+		echo ")"
+		echo
+		echo "IMAGES_TO_UPDATE=("
+		local imagem
+		for imagem in "${imagens[@]}"; do
+			echo "	${imagem}"
 		done
 		echo ")"
 	} >"${arquivo}"
@@ -190,6 +239,37 @@ case "${1:-}" in
 		rm -rf "${tmp}"
 		exit "${status}"
 		;;
+	image)
+		case "${2:-}" in
+			inspect)
+				# Os RepoDigests da imagem local. O inspect falha
+				# quando a imagem não está na máquina.
+				if [[ "${FAKE_DOCKER_IMAGE_EXISTS:-1}" != "1" ]]; then
+					echo "Error: No such image: ${*: -1}" >&2
+					exit 1
+				fi
+				printf '%s\n' "${FAKE_DOCKER_REPO_DIGESTS:-}"
+				exit 0
+				;;
+		esac
+		;;
+	pull)
+		shift
+		while [[ $# -gt 0 ]]; do
+			case "$1" in
+				--quiet|-q) shift ;;
+				*) break ;;
+			esac
+		done
+
+		if [[ "${FAKE_DOCKER_FAIL_PULL:-}" == "1" ]]; then
+			echo "docker: erro ao baixar a imagem ${1:-}" >&2
+			exit 1
+		fi
+
+		log "pull ${1:-}"
+		exit 0
+		;;
 esac
 
 echo "docker: comando desconhecido: $*" >&2
@@ -213,9 +293,12 @@ set -u
 url=""
 output=""
 write_out=""
+dump_header=""
 data=""
 status="200"
 corpo=""
+digest_header=""
+fail=""
 headers=()
 
 while [[ $# -gt 0 ]]; do
@@ -226,6 +309,10 @@ while [[ $# -gt 0 ]]; do
 			;;
 		--write-out)
 			write_out="$2"
+			shift 2
+			;;
+		--dump-header)
+			dump_header="$2"
 			shift 2
 			;;
 		--data|--data-urlencode)
@@ -239,7 +326,11 @@ while [[ $# -gt 0 ]]; do
 		--request)
 			shift 2
 			;;
-		--silent|--show-error|--fail)
+		--silent|--show-error)
+			shift
+			;;
+		--fail)
+			fail="1"
 			shift
 			;;
 		*)
@@ -288,11 +379,38 @@ case "${url}" in
 			cp "${FAKE_DROPBOX_FILE}" "${output}"
 		fi
 		;;
+	*auth.docker.io/token*)
+		# o token do registro (ele não é um secret: é público e vale
+		# por alguns minutos)
+		corpo='{"token": "fake-registry-token"}'
+		;;
+	*/manifests/*)
+		# o digest do manifesto no registro
+		if [[ "${FAKE_REMOTE_DIGEST_FAIL:-}" == "1" ]]; then
+			status="404"
+			corpo='{"errors": [{"code": "MANIFEST_UNKNOWN"}]}'
+		else
+			corpo='{"schemaVersion": 2}'
+			digest_header="${FAKE_REMOTE_DIGEST:-sha256:1111111111111111111111111111111111111111111111111111111111111111}"
+		fi
+		;;
 	*)
 		echo "curl: url desconhecida: ${url}" >&2
 		exit 1
 		;;
 esac
+
+# O digest do manifesto vem no cabeçalho da resposta.
+if [[ -n "${dump_header}" ]]; then
+	{
+		printf 'HTTP/1.1 %s OK\r\n' "${status}"
+		if [[ -n "${digest_header}" ]]; then
+			printf 'Docker-Content-Digest: %s\r\n' "${digest_header}"
+		fi
+		printf 'Content-Type: application/vnd.docker.distribution.manifest.v2+json\r\n'
+		printf '\r\n'
+	} >"${dump_header}"
+fi
 
 if [[ -n "${corpo}" ]]; then
 	if [[ -n "${output}" ]]; then
@@ -304,6 +422,11 @@ fi
 
 if [[ "${write_out}" == "%{http_code}" ]]; then
 	printf '%s' "${status}"
+fi
+
+# Com o "--fail" o curl falha quando a resposta não é 2xx.
+if [[ "${fail}" == "1" && "${status}" != 2* ]]; then
+	exit 22
 fi
 
 exit 0

@@ -17,11 +17,14 @@ arquivo de configuração no repo consumidor, carregado pelo `init.sh`.
 
 Ele roda antes do `docker compose up` e, na ordem:
 
-1. carrega o arquivo de configuração com os arrays `VOLUMES` e `NETWORKS`;
+1. carrega o arquivo de configuração com os arrays `VOLUMES`, `NETWORKS` e
+   `IMAGES_TO_UPDATE`;
 2. cria as redes externas que ainda não existem;
 3. procura o backup mais recente dos volumes (no disco e no dropbox);
 4. cria os volumes externos que ainda não existem;
-5. restaura o backup em cada volume criado.
+5. restaura o backup em cada volume criado;
+6. atualiza as imagens do array `IMAGES_TO_UPDATE` (quando a tag no registro
+   é diferente da imagem que está na máquina, ela é baixada de novo).
 
 Volume que já existe não é tocado: ele pode ter dados mais novos que o
 backup. O backup do dropbox é opcional - quando a api está fora do ar (ou
@@ -46,6 +49,15 @@ NETWORKS=(
 )
 ```
 
+O terceiro array, `IMAGES_TO_UPDATE`, é opcional: ele lista as imagens do
+docker hub que o stack usa e que precisam ser conferidas a cada `init.sh`:
+
+```bash
+IMAGES_TO_UPDATE=(
+	supergarotinho/redmine_4_1_1:latest
+)
+```
+
 Como o arquivo é carregado com `source`, ele é um shell script: os arrays
 podem ser montados com um `for`, por exemplo.
 
@@ -61,10 +73,26 @@ pasta do script quando ele está na raiz deste repo. Ele pode ser sobrescrito
 pela variável de ambiente `REPO_DIR`.
 
 O arquivo é carregado dentro de um subshell: só as declarações dos arrays
-`VOLUMES` e `NETWORKS` voltam para o script, então o arquivo de configuração
-não consegue mexer em mais nada dele.
+`VOLUMES`, `NETWORKS` e `IMAGES_TO_UPDATE` voltam para o script, então o
+arquivo de configuração não consegue mexer em mais nada dele.
 
 Um exemplo pronto está em [`docker-helper.env.example`](docker-helper.env.example).
+
+#### Atualização das imagens
+
+O array `IMAGES_TO_UPDATE` diz quais imagens do docker hub o stack usa. Para
+cada uma delas o `init.sh` compara o digest remoto (o sha256 do manifesto no
+registro) com o digest local (o `RepoDigest` da imagem que está na máquina):
+
+- os dois são iguais: a imagem local já é a do registro e nada é baixado;
+- os dois são diferentes: a tag foi republicada e a imagem é baixada de novo.
+
+É o que resolve o caso da tag `latest` (ou de qualquer outra tag) que é
+republicada com um conteúdo novo: sem a conferência o `docker pull` seria
+ignorado e o stack continuaria com a imagem antiga.
+
+O token usado na consulta do registro é público e vale por alguns minutos: o
+`init.sh` não precisa de credencial nenhuma para ler o digest.
 
 #### Variáveis de ambiente
 
@@ -82,6 +110,9 @@ Um exemplo pronto está em [`docker-helper.env.example`](docker-helper.env.examp
 | `DROPBOX_APP_KEY` | (vazio) | Credenciais do dropbox (idem para `DROPBOX_APP_SECRET` e `DROPBOX_REFRESH_TOKEN`) |
 | `DROPBOX_API_URL` | `https://api.dropboxapi.com` | Endpoint da api do dropbox |
 | `DROPBOX_CONTENT_URL` | `https://content.dropboxapi.com` | Endpoint de conteúdo do dropbox |
+| `DOCKER_REGISTRY_URL` | `https://registry-1.docker.io` | Endpoint do registro de imagens (docker hub) |
+| `DOCKER_AUTH_URL` | `https://auth.docker.io` | Endpoint do token do registro |
+| `DOCKER_AUTH_SERVICE` | `registry.docker.io` | Serviço do token do registro |
 
 ### dockmon_configure_host.py
 
