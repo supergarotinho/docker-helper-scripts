@@ -1,8 +1,8 @@
 [tools]
-bats = "latest"
-shellcheck = "latest"
+shellcheck = "0.12.0"
+bats = "1.14.0"
 jq = "latest"
-python = "latest"
+python = "3.15.3"
 
 [env]
 # Pasta remota do dropbox usada pelo init.sh para procurar o backup mais
@@ -30,4 +30,3 @@ done
 [tasks.lint]
 description = "Roda o shellcheck nos scripts shell do repo"
 run = "find . -type f -name '*.sh' -not -path './.git/*' -exec shellcheck {} +"
-
