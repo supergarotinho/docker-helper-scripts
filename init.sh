@@ -1008,14 +1008,19 @@ function compose() {
 function compose_service_running() {
 	local servico="$1"
 	local id
+	local estado
 
-	id="$(compose ps -aq "${servico}" 2>/dev/null | head -n 1)"
+	# O "sed" (e não o "head") é usado de propósito: o "head" fecha o pipe
+	# antes do fim da saída e, no modo pipefail, isso derruba o script.
+	id="$(compose ps -aq "${servico}" 2>/dev/null | sed -n '1p')"
 
 	if is_empty "${id}"; then
 		return 1
 	fi
 
-	if "${DOCKER_BIN}" inspect --format '{{.State.Running}}' "${id}" 2>/dev/null | grep -q "true"; then
+	estado="$("${DOCKER_BIN}" inspect --format '{{.State.Running}}' "${id}" 2>/dev/null || true)"
+
+	if [[ "${estado}" == "true" ]]; then
 		return 0
 	fi
 
@@ -1149,7 +1154,7 @@ function restore_volume_from_sql() {
 		return 2
 	fi
 
-	id_container="$(compose ps -q "${servico}" | head -n 1)"
+	id_container="$(compose ps -q "${servico}" | sed -n '1p')"
 
 	if is_empty "${id_container}"; then
 		echo_error "o container ${servico} não foi encontrado no docker compose"
