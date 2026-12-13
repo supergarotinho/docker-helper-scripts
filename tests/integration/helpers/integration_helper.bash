@@ -14,14 +14,23 @@ INIT_SCRIPT="${BATS_TEST_DIRNAME}/../../init.sh"
 
 # Pasta de trabalho do teste: o compose, os backups e o arquivo de
 # configuração do stack moram aqui.
-INTEGRATION_DIR="${INTEGRATION_DIR:-${BATS_TEST_TMPDIR}/integration}"
+#
+# A pasta é a do run do bats (e não a do teste): o BATS_TEST_TMPDIR só
+# existe dentro do teste e o helper é carregado antes dele.
+INTEGRATION_DIR="${INTEGRATION_DIR:-${BATS_RUN_TMPDIR:-/tmp}/integration}"
 COMPOSE_FILE="${INTEGRATION_DIR}/docker-compose.yml"
 BACKUP_DIR="${INTEGRATION_DIR}/backups"
 STACK_CONFIG="${INTEGRATION_DIR}/docker-helper.env"
 
+# Identificador do run do bats. Ele entra no prefixo dos volumes, para
+# dois testes (de machines diferentes) não usarem os mesmos volumes.
+RUN_ID="${BATS_RUN_TMPDIR:-/tmp}"
+RUN_ID="${RUN_ID##*/}"
+
 # Prefixo dos volumes externos do teste. Ele existe para o teste não
 # colidir com outro stack da máquina.
-DHS_IT_PREFIX="${DHS_IT_PREFIX:-dhs_it}"
+DHS_IT_PREFIX="${DHS_IT_PREFIX:-dhs_it_${RUN_ID}}"
+export DHS_IT_PREFIX
 
 # Nomes dos volumes externos do stack.
 VOLUME_MYSQL_BRUTO="${DHS_IT_PREFIX}_mysql_bruto"
@@ -43,8 +52,6 @@ TEST_VALUE="42"
 prepare_integration_env() {
 	mkdir -p "${INTEGRATION_DIR}" "${BACKUP_DIR}"
 	cp "${BATS_TEST_DIRNAME}/fixtures/docker-compose.yml" "${COMPOSE_FILE}"
-
-	export DHS_IT_PREFIX
 }
 
 # Cria os volumes externos do stack. O init.sh também os cria, mas o

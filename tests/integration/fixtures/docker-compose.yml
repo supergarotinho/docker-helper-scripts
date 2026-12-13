@@ -18,7 +18,7 @@
 # mysql usa o arquivo /root/.my.cnf (criado pelo teste) e o do postgres usa
 # a variável de ambiente do próprio container.
 
-name: "${DHS_IT_PREFIX:-dhs_it}_integration"
+name: "dhs_integration"
 
 services:
   mysql_bruto:
@@ -47,6 +47,8 @@ services:
       POSTGRES_PASSWORD: postgres-senha
     volumes:
       - postgres_bruto:/var/lib/postgresql/data
+    labels:
+      - "docker-volume-backup.stop-during-backup=true"
 
   postgres_dump:
     image: postgres:16
