@@ -15,7 +15,7 @@ run = ["bats tests", "python3 tests/test_dockmon_configure_host.py"]
 
 [tasks."test:integration"]
 description = "Roda o teste de integração do init.sh (precisa de docker e das imagens do stack)"
-run = "bats tests/integration"
+run = "bats --print-output-on-failure tests/integration"
 
 [tasks.list]
 description = "Lista os scripts do repo com a descrição de cada um"

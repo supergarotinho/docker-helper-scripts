@@ -68,7 +68,10 @@ EOF
 	[ "$status" -eq 0 ]
 
 	# O backup local gravou o arquivo do backup.
-	run bash -c 'ls "${BACKUP_DIR}"/backup-*.tar.gz'
+	#
+	# O "ls" lista a pasta e procura o arquivo: se o arquivo não existir,
+	# a saída do comando mostra o que tem na pasta.
+	run ls -la "${BACKUP_DIR}" "${BACKUP_DIR}"/backup-*.tar.gz
 	[ "$status" -eq 0 ]
 
 	# A senha dos bancos não pode aparecer no log do compose.
