@@ -1,11 +1,14 @@
 # Stack do teste de integração do init.sh.
 #
-# São quatro bancos (dois mysql e dois postgres) e um container de backup:
+# São cinco bancos (três mysql e dois postgres) e um container de backup:
 #
 #   mysql_bruto     - o volume de dados é copiado pelo backup (sem dump);
 #                     o banco é parado durante o backup
 #   mysql_dump      - o volume de dados não é copiado; o dump do banco é
 #                     gravado no volume de backup, que é o copiado
+#   mysql_dump_5_7  - o mesmo do mysql_dump, mas com a imagem do mysql 5.7:
+#                     o dump do 5.7 também traz o schema mysql (com as
+#                     tabelas de privilégio), que o restore recria
 #   postgres_bruto  - o volume de dados é copiado pelo backup (sem dump)
 #   postgres_dump   - o volume de dados não é copiado; o dump do banco é
 #                     gravado no volume de backup, que é o copiado
@@ -41,6 +44,20 @@ services:
       - >-
         docker-volume-backup.archive-pre=/bin/sh -c 'mysqldump --all-databases > /tmp/backup/dump.sql'
 
+  mysql_dump_5_7:
+    image: mysql:5.7
+    environment:
+      MYSQL_DATABASE: "db_name"
+      MYSQL_USER: "username"
+      MYSQL_PASSWORD: "testepass"
+      MYSQL_ROOT_PASSWORD: mysql-raiz
+    volumes:
+      - mysql_dump_5_7:/var/lib/mysql
+      - mysql_dump_5_7_backup:/tmp/backup
+    labels:
+      - >-
+        docker-volume-backup.archive-pre=/bin/sh -c 'mysqldump --all-databases > /tmp/backup/dump.sql'
+
   postgres_bruto:
     image: postgres:16
     environment:
@@ -69,6 +86,7 @@ services:
       - mysql_bruto:/backup/${DHS_IT_PREFIX}_mysql_bruto
       - postgres_bruto:/backup/${DHS_IT_PREFIX}_postgres_bruto
       - mysql_dump_backup:/backup/${DHS_IT_PREFIX}_mysql_dump_backup
+      - mysql_dump_5_7_backup:/backup/${DHS_IT_PREFIX}_mysql_dump_5_7_backup
       - postgres_dump_backup:/backup/${DHS_IT_PREFIX}_postgres_dump_backup
 
 volumes:
@@ -81,6 +99,12 @@ volumes:
   mysql_dump_backup:
     external: true
     name: "${DHS_IT_PREFIX:-dhs_it}_mysql_dump_backup"
+  mysql_dump_5_7:
+    external: true
+    name: "${DHS_IT_PREFIX:-dhs_it}_mysql_dump_5_7"
+  mysql_dump_5_7_backup:
+    external: true
+    name: "${DHS_IT_PREFIX:-dhs_it}_mysql_dump_5_7_backup"
   postgres_bruto:
     external: true
     name: "${DHS_IT_PREFIX:-dhs_it}_postgres_bruto"

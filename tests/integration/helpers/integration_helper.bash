@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Helpers do teste de integração do init.sh.
 #
-# O teste sobe o stack do fixture (quatro bancos e um container de backup),
+# O teste sobe o stack do fixture (cinco bancos e um container de backup),
 # grava dados nos bancos, faz o backup, apaga os containers e os volumes e
 # roda o init.sh para conferir que os dados voltam.
 #
@@ -37,6 +37,8 @@ export DHS_IT_PREFIX
 VOLUME_MYSQL_BRUTO="${DHS_IT_PREFIX}_mysql_bruto"
 VOLUME_MYSQL_DUMP="${DHS_IT_PREFIX}_mysql_dump"
 VOLUME_MYSQL_DUMP_BACKUP="${DHS_IT_PREFIX}_mysql_dump_backup"
+VOLUME_MYSQL_DUMP_5_7="${DHS_IT_PREFIX}_mysql_dump_5_7"
+VOLUME_MYSQL_DUMP_5_7_BACKUP="${DHS_IT_PREFIX}_mysql_dump_5_7_backup"
 VOLUME_POSTGRES_BRUTO="${DHS_IT_PREFIX}_postgres_bruto"
 VOLUME_POSTGRES_DUMP="${DHS_IT_PREFIX}_postgres_dump"
 VOLUME_POSTGRES_DUMP_BACKUP="${DHS_IT_PREFIX}_postgres_dump_backup"
@@ -64,6 +66,8 @@ create_integration_volumes() {
 		"${VOLUME_MYSQL_BRUTO}" \
 		"${VOLUME_MYSQL_DUMP}" \
 		"${VOLUME_MYSQL_DUMP_BACKUP}" \
+		"${VOLUME_MYSQL_DUMP_5_7}" \
+		"${VOLUME_MYSQL_DUMP_5_7_BACKUP}" \
 		"${VOLUME_POSTGRES_BRUTO}" \
 		"${VOLUME_POSTGRES_DUMP}" \
 		"${VOLUME_POSTGRES_DUMP_BACKUP}"; do
@@ -82,6 +86,8 @@ remove_integration_stack() {
 		"${VOLUME_MYSQL_BRUTO}" \
 		"${VOLUME_MYSQL_DUMP}" \
 		"${VOLUME_MYSQL_DUMP_BACKUP}" \
+		"${VOLUME_MYSQL_DUMP_5_7}" \
+		"${VOLUME_MYSQL_DUMP_5_7_BACKUP}" \
 		"${VOLUME_POSTGRES_BRUTO}" \
 		"${VOLUME_POSTGRES_DUMP}" \
 		"${VOLUME_POSTGRES_DUMP_BACKUP}"; do
@@ -140,6 +146,7 @@ VOLUMES_TO_CREATE_AND_RESTORE=(
 	${VOLUME_MYSQL_BRUTO}
 	${VOLUME_POSTGRES_BRUTO}
 	${VOLUME_MYSQL_DUMP}@mysql_dump@${VOLUME_MYSQL_DUMP_BACKUP}@mysql
+	${VOLUME_MYSQL_DUMP_5_7}@mysql_dump_5_7@${VOLUME_MYSQL_DUMP_5_7_BACKUP}@mysql
 	${VOLUME_POSTGRES_DUMP}@postgres_dump@${VOLUME_POSTGRES_DUMP_BACKUP}@postgres
 )
 
