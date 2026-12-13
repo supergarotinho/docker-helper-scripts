@@ -18,6 +18,7 @@ INIT_SCRIPT="${BATS_TEST_DIRNAME}/../../init.sh"
 # A pasta é a do run do bats (e não a do teste): o BATS_TEST_TMPDIR só
 # existe dentro do teste e o helper é carregado antes dele.
 INTEGRATION_DIR="${INTEGRATION_DIR:-${BATS_RUN_TMPDIR:-/tmp}/integration}"
+export INTEGRATION_DIR
 COMPOSE_FILE="${INTEGRATION_DIR}/docker-compose.yml"
 BACKUP_DIR="${INTEGRATION_DIR}/backups"
 STACK_CONFIG="${INTEGRATION_DIR}/docker-helper.env"

@@ -65,7 +65,7 @@ services:
     image: offen/docker-volume-backup:v2.51.0
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./backups:/archive
+      - "${INTEGRATION_DIR}/backups:/archive"
       - mysql_bruto:/backup/mysql_bruto
       - postgres_bruto:/backup/postgres_bruto
       - mysql_dump_backup:/backup/mysql_dump_backup
