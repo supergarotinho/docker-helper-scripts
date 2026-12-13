@@ -1,0 +1,90 @@
+# Stack do teste de integração do init.sh.
+#
+# São quatro bancos (dois mysql e dois postgres) e um container de backup:
+#
+#   mysql_bruto     - o volume de dados é copiado pelo backup (sem dump);
+#                     o banco é parado durante o backup
+#   mysql_dump      - o volume de dados não é copiado; o dump do banco é
+#                     gravado no volume de backup, que é o copiado
+#   postgres_bruto  - o volume de dados é copiado pelo backup (sem dump)
+#   postgres_dump   - o volume de dados não é copiado; o dump do banco é
+#                     gravado no volume de backup, que é o copiado
+#   backup          - faz o backup local dos volumes montados nele
+#
+# Os volumes são externos (o init.sh é quem os cria) e o prefixo deles vem
+# do ambiente, para o teste não colidir com outro stack da máquina.
+#
+# A senha dos bancos não aparece em lugar nenhum do compose: o dump do
+# mysql usa o arquivo /root/.my.cnf (criado pelo teste) e o do postgres usa
+# a variável de ambiente do próprio container.
+
+name: "${DHS_IT_PREFIX:-dhs_it}_integration"
+
+services:
+  mysql_bruto:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql-raiz
+    volumes:
+      - mysql_bruto:/var/lib/mysql
+    labels:
+      - "docker-volume-backup.stop-during-backup=true"
+
+  mysql_dump:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql-raiz
+    volumes:
+      - mysql_dump:/var/lib/mysql
+      - mysql_dump_backup:/tmp/backup
+    labels:
+      - >-
+        docker-volume-backup.archive-pre=/bin/sh -c 'mysqldump --all-databases > /tmp/backup/dump.sql'
+
+  postgres_bruto:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres-senha
+    volumes:
+      - postgres_bruto:/var/lib/postgresql/data
+
+  postgres_dump:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres-senha
+    volumes:
+      - postgres_dump:/var/lib/postgresql/data
+      - postgres_dump_backup:/tmp/backup
+    labels:
+      - >-
+        docker-volume-backup.archive-pre=/bin/sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" pg_dumpall -U postgres > /tmp/backup/dump.sql'
+
+  backup:
+    image: offen/docker-volume-backup:v2.51.0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./backups:/archive
+      - mysql_bruto:/backup/mysql_bruto
+      - postgres_bruto:/backup/postgres_bruto
+      - mysql_dump_backup:/backup/mysql_dump_backup
+      - postgres_dump_backup:/backup/postgres_dump_backup
+
+volumes:
+  mysql_bruto:
+    external: true
+    name: "${DHS_IT_PREFIX:-dhs_it}_mysql_bruto"
+  mysql_dump:
+    external: true
+    name: "${DHS_IT_PREFIX:-dhs_it}_mysql_dump"
+  mysql_dump_backup:
+    external: true
+    name: "${DHS_IT_PREFIX:-dhs_it}_mysql_dump_backup"
+  postgres_bruto:
+    external: true
+    name: "${DHS_IT_PREFIX:-dhs_it}_postgres_bruto"
+  postgres_dump:
+    external: true
+    name: "${DHS_IT_PREFIX:-dhs_it}_postgres_dump"
+  postgres_dump_backup:
+    external: true
+    name: "${DHS_IT_PREFIX:-dhs_it}_postgres_dump_backup"

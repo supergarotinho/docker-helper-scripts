@@ -17,12 +17,14 @@ arquivo de configuração no repo consumidor, carregado pelo `init.sh`.
 
 Ele roda antes do `docker compose up` e, na ordem:
 
-1. carrega o arquivo de configuração com os arrays `VOLUMES`, `NETWORKS` e
+1. carrega o arquivo de configuração com os arrays de volumes
+   (`VOLUMES_TO_CREATE`, `VOLUMES_TO_CREATE_AND_RESTORE`), `NETWORKS` e
    `IMAGES_TO_UPDATE`;
 2. cria as redes externas que ainda não existem;
 3. procura o backup mais recente dos volumes (no disco e no dropbox);
 4. cria os volumes externos que ainda não existem;
-5. restaura o backup em cada volume criado;
+5. restaura o backup em cada volume criado (ou o dump `.sql` do volume de
+   backup, quando o volume foi configurado para isso);
 6. atualiza as imagens do array `IMAGES_TO_UPDATE` (quando a tag no registro
    é diferente da imagem que está na máquina, ela é baixada de novo).
 
@@ -35,12 +37,17 @@ deixa volume vazio pelo caminho.
 #### O arquivo de configuração
 
 O `init.sh` **não** tem os volumes e as redes no código: eles vêm de um
-arquivo externo, carregado com `source`. O arquivo precisa definir os dois
-arrays:
+arquivo externo, carregado com `source`. O arquivo precisa definir o array
+`NETWORKS` e pelo menos um dos arrays de volumes:
 
 ```bash
-VOLUMES=(
+# Os volumes que só precisam ser criados (quando não existem).
+VOLUMES_TO_CREATE=(
 	dockmon_data
+)
+
+# Os volumes que são criados e restaurados (quando há backup disponível).
+VOLUMES_TO_CREATE_AND_RESTORE=(
 	ntfy_cache
 )
 
@@ -48,6 +55,10 @@ NETWORKS=(
 	traefik_proxy
 )
 ```
+
+O array `VOLUMES` (o nome antigo) continua valendo: ele é o
+`VOLUMES_TO_CREATE_AND_RESTORE` de hoje. Quem ainda usa ele recebe um aviso
+depreciado na saída do script.
 
 O terceiro array, `IMAGES_TO_UPDATE`, é opcional: ele lista as imagens do
 docker hub que o stack usa e que precisam ser conferidas a cada `init.sh`:
@@ -78,6 +89,55 @@ arquivo de configuração não consegue mexer em mais nada dele.
 
 Um exemplo pronto está em [`docker-helper.env.example`](docker-helper.env.example).
 
+#### Restaurando um banco a partir de um arquivo .sql
+
+Além do backup do volume (que copia a pasta de dados do banco), o `init.sh`
+sabe restaurar o volume do banco a partir de um arquivo `.sql`. Isso serve
+quando o backup do volume de dados do banco não existe, mas o do volume de
+backup existe (o volume onde o dump do banco é gravado).
+
+No array `VOLUMES_TO_CREATE_AND_RESTORE` a entrada pode ser só o nome do
+volume ou ter o formato `volume@container@volume_backup@tipo_de_banco`:
+
+```bash
+VOLUMES_TO_CREATE_AND_RESTORE=(
+	redmine_mysql@db@redmine_db_backup@mysql
+)
+```
+
+| Campo | O que é |
+| --- | --- |
+| `redmine_mysql` | o volume de dados do banco (o que é criado e restaurado) |
+| `db` | o serviço do banco no `docker-compose.yml` |
+| `redmine_db_backup` | o volume onde o dump `.sql` do banco está guardado |
+| `mysql` | o tipo do banco: `mysql` ou `postgres` |
+
+Com esse formato o `init.sh`:
+
+1. cria o volume de dados e o volume de backup;
+2. restaura o backup no volume de backup (é de lá que vem o `.sql`);
+3. sobe **só** o container do banco (com a imagem do `docker-compose.yml`) e
+   carrega o `.sql` no banco;
+4. para o container do banco (quando foi o `init.sh` que subiu ele).
+
+Se o volume de backup não tiver um arquivo `.sql` (ou o backup não tiver o
+volume de backup), o `init.sh` volta ao comportamento de sempre: o volume
+de dados é restaurado do backup.
+
+O arquivo do `docker compose` vem da configuração do stack:
+
+```bash
+DOCKER_COMPOSE_FILE="docker-compose.yml"
+```
+
+O caminho relativo é resolvido a partir da raiz do repo. Quando o
+`DOCKER_COMPOSE_FILE` não é informado o script procura um
+`docker-compose.yml` na raiz do repo.
+
+A senha do banco nunca é passada na linha de comando: o `init.sh` usa a
+variável de ambiente do próprio container do banco (`MYSQL_ROOT_PASSWORD` ou
+`POSTGRES_PASSWORD`), que não aparece nem no log do `docker compose`.
+
 #### Atualização das imagens
 
 O array `IMAGES_TO_UPDATE` diz quais imagens do docker hub o stack usa. Para
@@ -98,7 +158,7 @@ O token usado na consulta do registro é público e vale por alguns minutos: o
 
 | Variável | Padrão | O que faz |
 | --- | --- | --- |
-| `INIT_CONFIG_FILE` | (procurado) | Arquivo de configuração com os arrays `VOLUMES` e `NETWORKS` |
+| `INIT_CONFIG_FILE` | (procurado) | Arquivo de configuração com os arrays de volumes e `NETWORKS` |
 | `REPO_DIR` | (deduzido) | Pasta do repo que usa o script |
 | `DOCKER_BIN` | `docker` | Binário do docker |
 | `CURL_BIN` | `curl` | Binário do curl |
@@ -106,6 +166,8 @@ O token usado na consulta do registro é público e vale por alguns minutos: o
 | `DROPBOX_REMOTE_PATH` | `/local_proxy` | Pasta remota do dropbox com os backups |
 | `BACKUP_IMAGE` | `offen/docker-volume-backup:v2.50.2` | Imagem usada para extrair o backup no volume |
 | `BACKUP_FILENAME_PATTERN` | `backup-*.tar.gz` | Padrão do nome dos arquivos de backup |
+| `DOCKER_COMPOSE_FILE` | (procurado) | Arquivo do `docker compose` do stack (usado no restore a partir de um `.sql`) |
+| `DB_READY_TIMEOUT` | `120` | Segundos que o script espera o banco ficar pronto para receber o dump |
 | `INIT_ASSUME_YES` | `0` | Quando `1`, as perguntas do script são respondidas com "sim" |
 | `DROPBOX_APP_KEY` | (vazio) | Credenciais do dropbox (idem para `DROPBOX_APP_SECRET` e `DROPBOX_REFRESH_TOKEN`) |
 | `DROPBOX_API_URL` | `https://api.dropboxapi.com` | Endpoint da api do dropbox |
@@ -271,8 +333,10 @@ curl --fail --location --output docker-helper.env \
 	"https://github.com/supergarotinho/docker-helper-scripts/releases/latest/download/docker-helper.env.example"
 ```
 
-Ajuste os arrays `VOLUMES` e `NETWORKS` com o que o stack usa. Quem não quiser
-usar esse nome de arquivo pode apontar o `init.sh` para outro lugar:
+Ajuste os arrays de volumes (`VOLUMES_TO_CREATE` e
+`VOLUMES_TO_CREATE_AND_RESTORE`) e o `NETWORKS` com o que o stack usa.
+Quem não quiser usar esse nome de arquivo pode apontar o `init.sh` para
+outro lugar:
 
 ```bash
 INIT_CONFIG_FILE=/etc/meu-repo/stack.env bash cache/init.sh
@@ -328,6 +392,21 @@ com os helpers compartilhados em `tests/helpers/`.
 ```bash
 bats tests                    # a suíte inteira
 bats tests/init.bats          # um arquivo só
+```
+
+### Teste de integração
+
+O restore a partir de um arquivo `.sql` tem um teste de integração em
+`tests/integration/`. Ele sobe um stack com quatro bancos (dois mysql e
+dois postgres) e um container de backup, grava dados nos bancos, faz o
+backup, apaga os containers e os volumes e roda o `init.sh` para conferir
+que os dados voltam.
+
+O teste precisa de docker (com o `docker compose`) e das imagens do stack,
+então ele não faz parte da suíte unitária:
+
+```bash
+mise run test:integration
 ```
 
 Um teste novo costuma seguir este esqueleto:

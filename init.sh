@@ -47,6 +47,23 @@ DROPBOX_REMOTE_PATH="${DROPBOX_REMOTE_PATH:-/local_proxy}"
 BACKUP_IMAGE="${BACKUP_IMAGE:-offen/docker-volume-backup:v2.50.2}"
 BACKUP_FILENAME_PATTERN="${BACKUP_FILENAME_PATTERN:-backup-*.tar.gz}"
 
+# Arquivo do docker compose do stack. Ele é usado para subir o container do
+# banco quando o volume é restaurado a partir de um arquivo .sql.
+#
+# O arquivo de configuração do stack (docker-helper.env) pode definir o
+# DOCKER_COMPOSE_FILE; quando ele não define, o valor da variável de
+# ambiente é usado e, se nem ele existir, o script procura um
+# "docker-compose.yml" na raiz do repo.
+DOCKER_COMPOSE_FILE="${DOCKER_COMPOSE_FILE:-}"
+
+# Caminho absoluto do arquivo do docker compose. É preenchido por
+# resolve_compose_file.
+COMPOSE_FILE=""
+
+# Tempo (em segundos) que o script espera o banco ficar pronto para
+# receber o dump.
+DB_READY_TIMEOUT="${DB_READY_TIMEOUT:-120}"
+
 # Credenciais do dropbox. Vêm do fnox (a task do mise roda dentro do
 # "fnox exec"). Sem elas o script olha apenas os backups locais.
 DROPBOX_APP_KEY="${DROPBOX_APP_KEY:-}"
@@ -90,6 +107,12 @@ DROPBOX_RESPONSE_CODE=""
 
 # Diretório temporário usado para os backups baixados do dropbox.
 WORK_DIR=""
+
+# Campos da última entrada de volume lida por parse_volume_entry.
+VOLUME_ENTRY_NAME=""
+VOLUME_ENTRY_CONTAINER=""
+VOLUME_ENTRY_BACKUP_VOLUME=""
+VOLUME_ENTRY_DB_TYPE=""
 
 # Backup mais recente encontrado. É preenchido por latest_backup.
 LATEST_BACKUP_ARCHIVE=""
@@ -214,6 +237,7 @@ function confirm() {
 # array.
 function config_declarations() {
 	local arquivo="$1"
+	local compose_padrao="${DOCKER_COMPOSE_FILE:-}"
 
 	# A sintaxe do arquivo é conferida antes de carregar: um erro de
 	# sintaxe aborta o shell no próprio "source" (o erro de parse mata o
@@ -230,23 +254,73 @@ function config_declarations() {
 		# shellcheck disable=SC1090
 		source "${arquivo}" >/dev/null 2>&1
 
-		if ! declare -p VOLUMES >/dev/null 2>&1; then
-			exit 1
+		# Os arrays de volumes. O VOLUMES é o nome antigo (ele vale
+		# como o VOLUMES_TO_CREATE_AND_RESTORE de hoje) e os dois arrays
+		# novos são a forma recomendada. Os três são opcionais, mas pelo
+		# menos um deles precisa existir.
+		if declare -p VOLUMES >/dev/null 2>&1; then
+			case "$(declare -p VOLUMES)" in
+				"declare -a"*) ;;
+				*) exit 1 ;;
+			esac
+		fi
+
+		if declare -p VOLUMES_TO_CREATE >/dev/null 2>&1; then
+			case "$(declare -p VOLUMES_TO_CREATE)" in
+				"declare -a"*) ;;
+				*) exit 6 ;;
+			esac
+		fi
+
+		if declare -p VOLUMES_TO_CREATE_AND_RESTORE >/dev/null 2>&1; then
+			case "$(declare -p VOLUMES_TO_CREATE_AND_RESTORE)" in
+				"declare -a"*) ;;
+				*) exit 7 ;;
+			esac
+		fi
+
+		if ! declare -p VOLUMES >/dev/null 2>&1 \
+			&& ! declare -p VOLUMES_TO_CREATE >/dev/null 2>&1 \
+			&& ! declare -p VOLUMES_TO_CREATE_AND_RESTORE >/dev/null 2>&1; then
+			exit 5
 		fi
 
 		if ! declare -p NETWORKS >/dev/null 2>&1; then
 			exit 2
 		fi
 
-		case "$(declare -p VOLUMES)" in
-			"declare -a"*) ;;
-			*) exit 1 ;;
-		esac
-
 		case "$(declare -p NETWORKS)" in
 			"declare -a"*) ;;
 			*) exit 2 ;;
 		esac
+
+		# As declarações que voltam para o script. Os arrays que o
+		# arquivo não define voltam vazios.
+		if declare -p VOLUMES >/dev/null 2>&1; then
+			declare -p VOLUMES
+		else
+			printf '%s\n' "declare -a VOLUMES=()"
+		fi
+
+		if declare -p VOLUMES_TO_CREATE >/dev/null 2>&1; then
+			declare -p VOLUMES_TO_CREATE
+		else
+			printf '%s\n' "declare -a VOLUMES_TO_CREATE=()"
+		fi
+
+		if declare -p VOLUMES_TO_CREATE_AND_RESTORE >/dev/null 2>&1; then
+			declare -p VOLUMES_TO_CREATE_AND_RESTORE
+		else
+			printf '%s\n' "declare -a VOLUMES_TO_CREATE_AND_RESTORE=()"
+		fi
+
+		# O DOCKER_COMPOSE_FILE é opcional: quando o arquivo não define
+		# ele, o valor da variável de ambiente é usado.
+		if declare -p DOCKER_COMPOSE_FILE >/dev/null 2>&1; then
+			declare -p DOCKER_COMPOSE_FILE
+		else
+			printf 'declare -- DOCKER_COMPOSE_FILE=%q\n' "${compose_padrao}"
+		fi
 
 		# O IMAGES_TO_UPDATE é opcional: um stack que não tem imagem
 		# para atualizar simplesmente não define o array.
@@ -260,7 +334,7 @@ function config_declarations() {
 			printf '%s\n' "declare -a IMAGES_TO_UPDATE=()"
 		fi
 
-		declare -p VOLUMES NETWORKS
+		declare -p NETWORKS
 	)
 }
 
@@ -312,6 +386,9 @@ function load_stack_config() {
 		1) error_exit "o arquivo de configuração ${arquivo} precisa definir o array VOLUMES" ;;
 		2) error_exit "o arquivo de configuração ${arquivo} precisa definir o array NETWORKS" ;;
 		4) error_exit "o arquivo de configuração ${arquivo} precisa definir o array IMAGES_TO_UPDATE" ;;
+		5) error_exit "o arquivo de configuração ${arquivo} precisa definir o array VOLUMES_TO_CREATE ou o array VOLUMES_TO_CREATE_AND_RESTORE" ;;
+		6) error_exit "o arquivo de configuração ${arquivo} precisa definir o array VOLUMES_TO_CREATE" ;;
+		7) error_exit "o arquivo de configuração ${arquivo} precisa definir o array VOLUMES_TO_CREATE_AND_RESTORE" ;;
 		*) error_exit "não foi possível carregar o arquivo de configuração: ${arquivo}" ;;
 	esac
 
@@ -320,6 +397,70 @@ function load_stack_config() {
 	eval "$(printf '%s\n' "${declaracoes}" | sed 's/^declare /declare -g /')"
 
 	echo_arrow "configuração carregada de ${arquivo}"
+
+	# O VOLUMES é o nome antigo do VOLUMES_TO_CREATE_AND_RESTORE.
+	if [[ ${#VOLUMES[@]} -gt 0 ]]; then
+		echo_warning "o array VOLUMES do arquivo de configuração está depreciado: use o VOLUMES_TO_CREATE_AND_RESTORE"
+	fi
+
+	resolve_compose_file || true
+}
+
+# Procura o arquivo do docker compose do stack. A ordem de busca é:
+#
+#   1. o DOCKER_COMPOSE_FILE (do arquivo de configuração ou da variável de
+#      ambiente). Um caminho relativo é resolvido a partir da raiz do repo;
+#   2. o "docker-compose.yml" (ou "docker-compose.yaml") na raiz do repo.
+#
+# Devolve 0 e imprime o caminho do arquivo, ou 1 quando nenhum arquivo foi
+# encontrado.
+function find_compose_file() {
+	local candidato
+
+	if is_not_empty "${DOCKER_COMPOSE_FILE:-}"; then
+		candidato="${DOCKER_COMPOSE_FILE}"
+
+		case "${candidato}" in
+			/*) ;;
+			*) candidato="${REPO_DIR}/${candidato}" ;;
+		esac
+
+		if file_exists "${candidato}"; then
+			printf '%s' "${candidato}"
+			return 0
+		fi
+
+		return 1
+	fi
+
+	for candidato in "${REPO_DIR}/docker-compose.yml" "${REPO_DIR}/docker-compose.yaml"; do
+		if file_exists "${candidato}"; then
+			printf '%s' "${candidato}"
+			return 0
+		fi
+	done
+
+	return 1
+}
+
+# Acha o arquivo do docker compose do stack e guarda o caminho em
+# COMPOSE_FILE.
+#
+# O arquivo é opcional: quando ele não existe o script avisa e segue. A
+# restauração a partir de um arquivo .sql precisa dele (é dele que sai o
+# container do banco), então esse caso é erro na hora de restaurar.
+function resolve_compose_file() {
+	COMPOSE_FILE=""
+
+	if ! COMPOSE_FILE="$(find_compose_file)"; then
+		COMPOSE_FILE=""
+		echo_warning "nenhum arquivo do docker compose encontrado (procurado ${DOCKER_COMPOSE_FILE:-docker-compose.yml} na raiz do repo)"
+		return 1
+	fi
+
+	echo_arrow "docker compose: ${COMPOSE_FILE}"
+
+	return 0
 }
 
 # **********************
@@ -782,6 +923,388 @@ function restore_volume() {
 		'
 }
 
+# Separa a entrada de um array de volumes.
+#
+# A entrada tem o formato "volume" ou
+# "volume@container@volume_backup@tipo_de_banco", por exemplo
+# "redmine_mysql@db@redmine_db_backup@mysql".
+#
+# Devolve 0 e preenche VOLUME_ENTRY_NAME, VOLUME_ENTRY_CONTAINER,
+# VOLUME_ENTRY_BACKUP_VOLUME e VOLUME_ENTRY_DB_TYPE, ou 1 quando a entrada
+# não é válida.
+function parse_volume_entry() {
+	local entrada="$1"
+	local nome container backup tipo resto
+	local IFS='@'
+
+	VOLUME_ENTRY_NAME=""
+	VOLUME_ENTRY_CONTAINER=""
+	VOLUME_ENTRY_BACKUP_VOLUME=""
+	VOLUME_ENTRY_DB_TYPE=""
+
+	read -r nome container backup tipo resto <<<"${entrada}" || true
+
+	if is_empty "${nome}"; then
+		return 1
+	fi
+
+	VOLUME_ENTRY_NAME="${nome}"
+
+	# A entrada sem "@" é só o nome do volume.
+	if is_empty "${container}" && is_empty "${backup}" && is_empty "${tipo}"; then
+		return 0
+	fi
+
+	if is_empty "${container}" || is_empty "${backup}" || is_empty "${tipo}"; then
+		return 1
+	fi
+
+	# Um "@" a mais no nome da entrada é um erro de escrita.
+	if is_not_empty "${resto}"; then
+		return 1
+	fi
+
+	case "${tipo}" in
+		mysql|postgres) ;;
+		*) return 1 ;;
+	esac
+
+	VOLUME_ENTRY_CONTAINER="${container}"
+	VOLUME_ENTRY_BACKUP_VOLUME="${backup}"
+	VOLUME_ENTRY_DB_TYPE="${tipo}"
+
+	return 0
+}
+
+# Diz se o valor está no array. Devolve 0 quando está, 1 quando não.
+function array_contains() {
+	local valor="$1"
+	shift
+
+	local item
+	for item in "$@"; do
+		if [[ "${item}" == "${valor}" ]]; then
+			return 0
+		fi
+	done
+
+	return 1
+}
+
+# Roda o docker compose do stack. Os argumentos são repassados como estão
+# ("up -d", "ps -q", ...).
+function compose() {
+	local -a argumentos=()
+
+	if is_not_empty "${COMPOSE_FILE:-}"; then
+		argumentos+=("--file" "${COMPOSE_FILE}")
+	fi
+
+	"${DOCKER_BIN}" compose "${argumentos[@]+"${argumentos[@]}"}" "$@"
+}
+
+# Diz se o container do serviço já estava rodando. Devolve 0 quando estava,
+# 1 quando não.
+function compose_service_running() {
+	local servico="$1"
+	local id
+
+	id="$(compose ps -aq "${servico}" 2>/dev/null | head -n 1)"
+
+	if is_empty "${id}"; then
+		return 1
+	fi
+
+	if "${DOCKER_BIN}" inspect --format '{{.State.Running}}' "${id}" 2>/dev/null | grep -q "true"; then
+		return 0
+	fi
+
+	return 1
+}
+
+# Procura um arquivo .sql dentro de um volume. Devolve 0 e imprime o caminho
+# do arquivo (relativo à raiz do volume), ou 1 quando não há nenhum.
+function find_sql_file() {
+	local volume="$1"
+	local arquivos
+
+	arquivos="$("${DOCKER_BIN}" run --rm \
+		--entrypoint sh \
+		--volume "${volume}:/backup:ro" \
+		"${BACKUP_IMAGE}" \
+		-c 'find /backup -type f -name "*.sql" 2>/dev/null | head -n 1')" || return 1
+
+	arquivos="$(printf '%s' "${arquivos}" | tr -d '\r' | head -n 1)"
+
+	if is_empty "${arquivos}"; then
+		return 1
+	fi
+
+	# O caminho vem com o prefixo "/backup", que é o ponto de montagem do
+	# volume dentro do container.
+	printf '%s' "${arquivos#/backup/}"
+}
+
+# Comando do cliente do banco que roda dentro do container do banco.
+#
+# O comando é montado para ser expandido dentro do container: a senha vem
+# do ambiente do próprio container (MYSQL_ROOT_PASSWORD, POSTGRES_PASSWORD)
+# e por isso nunca aparece na linha de comando do host nem no log do
+# docker compose.
+function db_client_command() {
+	local tipo="$1"
+
+	case "${tipo}" in
+		mysql)
+			# O comando é expandido dentro do container: a senha vem do
+			# ambiente dele e não aparece no comando do host.
+			# shellcheck disable=SC2016
+			printf 'mysql -uroot -p"${MYSQL_ROOT_PASSWORD:-}"'
+			;;
+		postgres)
+			# shellcheck disable=SC2016
+			printf 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"; psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"'
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+# Comando que confere se o banco já está aceitando conexão.
+function db_ready_command() {
+	local tipo="$1"
+
+	case "${tipo}" in
+		mysql)
+			# shellcheck disable=SC2016
+			printf 'mysql -uroot -p"${MYSQL_ROOT_PASSWORD:-}" -e "SELECT 1"'
+			;;
+		postgres)
+			# shellcheck disable=SC2016
+			printf 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"; psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -c "SELECT 1"'
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+# Espera o banco ficar pronto para receber o dump. Devolve 0 quando o banco
+# respondeu, 1 quando o tempo acabou.
+function wait_for_db() {
+	local container="$1"
+	local tipo="$2"
+	local comando
+	local tentativas=0
+	local limite=$(( DB_READY_TIMEOUT / 2 ))
+
+	comando="$(db_ready_command "${tipo}")" || return 1
+
+	while [[ ${tentativas} -lt ${limite} ]]; do
+		if "${DOCKER_BIN}" exec "${container}" sh -c "${comando}" >/dev/null 2>&1; then
+			return 0
+		fi
+
+		tentativas=$(( tentativas + 1 ))
+		sleep 2
+	done
+
+	return 1
+}
+
+# Restaura o volume de dados do banco a partir de um arquivo .sql que está
+# no volume de backup.
+#
+# O volume de dados está vazio (ele acabou de ser criado), então o container
+# do banco sobe em cima dele e o dump é carregado nele.
+#
+# Devolve 0 quando o dump foi restaurado, 1 quando o volume de backup não
+# tem um arquivo .sql e 2 quando a restauração falhou.
+function restore_volume_from_sql() {
+	local volume_dados="$1"
+	local servico="$2"
+	local volume_backup="$3"
+	local tipo="$4"
+	local arquivo_sql
+	local comando
+	local comando_leitura
+	local id_container
+
+	if is_empty "${COMPOSE_FILE:-}"; then
+		echo_error "sem o arquivo do docker compose não é possível subir o container do banco"
+		return 2
+	fi
+
+	arquivo_sql="$(find_sql_file "${volume_backup}")" || return 1
+
+	if is_empty "${arquivo_sql}"; then
+		return 1
+	fi
+
+	# O container do banco sobe em cima do volume de dados (que está
+	# vazio) e o dump é carregado nele.
+	if ! compose up -d --no-deps "${servico}"; then
+		echo_error "não foi possível subir o container ${servico} do docker compose"
+		return 2
+	fi
+
+	id_container="$(compose ps -q "${servico}" | head -n 1)"
+
+	if is_empty "${id_container}"; then
+		echo_error "o container ${servico} não foi encontrado no docker compose"
+		return 2
+	fi
+
+	if ! wait_for_db "${id_container}" "${tipo}"; then
+		echo_error "o banco do container ${servico} não ficou pronto para receber o dump"
+		return 2
+	fi
+
+	comando="$(db_client_command "${tipo}")" || return 2
+
+	printf -v comando_leitura 'cat "%s"' "/backup/${arquivo_sql}"
+
+	echo_arrow "restaurando o dump ${arquivo_sql} no container ${servico} (volume ${volume_dados})"
+
+	if ! "${DOCKER_BIN}" run --rm \
+		--entrypoint sh \
+		--volume "${volume_backup}:/backup:ro" \
+		"${BACKUP_IMAGE}" \
+		-c "${comando_leitura}" \
+		| "${DOCKER_BIN}" exec -i "${id_container}" sh -c "${comando}"; then
+		echo_error "não foi possível restaurar o dump ${arquivo_sql} no container ${servico}"
+		return 2
+	fi
+
+	return 0
+}
+
+# Para o container do banco que o script subiu para o restore.
+function stop_compose_service() {
+	local servico="$1"
+
+	if ! compose stop "${servico}"; then
+		echo_warning "não foi possível parar o container ${servico}"
+		return 1
+	fi
+
+	echo_success "container ${servico} parado"
+
+	return 0
+}
+
+# Restaura o volume de backup do banco e, quando ele tem um arquivo .sql, o
+# volume de dados é restaurado a partir desse dump.
+#
+# Devolve 0 quando o volume de dados foi restaurado.
+function restore_volume_from_backup_volume() {
+	local entrada="$1"
+	local volume container volume_backup tipo
+	local status=0
+	local ja_rodava=0
+
+	if ! parse_volume_entry "${entrada}"; then
+		error_exit "entrada inválida no array VOLUMES_TO_CREATE_AND_RESTORE: ${entrada}"
+	fi
+
+	volume="${VOLUME_ENTRY_NAME}"
+	container="${VOLUME_ENTRY_CONTAINER}"
+	volume_backup="${VOLUME_ENTRY_BACKUP_VOLUME}"
+	tipo="${VOLUME_ENTRY_DB_TYPE}"
+
+	# O volume de backup é criado (quando não existe) e restaurado do
+	# backup, para que o arquivo .sql esteja disponível.
+	if ! volume_exists "${volume_backup}"; then
+		if ! create_volume "${volume_backup}"; then
+			error_exit "não foi possível criar o volume de backup ${volume_backup}"
+		fi
+		echo_success "volume de backup ${volume_backup} criado"
+
+		status=0
+		restore_volume "${LATEST_BACKUP_ARCHIVE}" "${volume_backup}" || status=$?
+
+		case "${status}" in
+			0) echo_success "volume de backup ${volume_backup} restaurado" ;;
+			2) echo_warning "o backup não contém o volume de backup ${volume_backup}" ;;
+			*) error_exit "não foi possível restaurar o volume de backup ${volume_backup}" ;;
+		esac
+	fi
+
+	# O container do banco só é parado se o script foi quem subiu ele.
+	if compose_service_running "${container}"; then
+		ja_rodava=1
+	fi
+
+	status=0
+	restore_volume_from_sql "${volume}" "${container}" "${volume_backup}" "${tipo}" || status=$?
+
+	case "${status}" in
+		0)
+			echo_success "volume ${volume} restaurado a partir do dump .sql"
+			;;
+		1)
+			# Não há arquivo .sql no volume de backup: o volume de
+			# dados é restaurado do backup, como antes.
+			echo_warning "o volume de backup ${volume_backup} não tem um arquivo .sql: o volume ${volume} será restaurado do backup"
+
+			status=0
+			restore_volume "${LATEST_BACKUP_ARCHIVE}" "${volume}" || status=$?
+
+			case "${status}" in
+				0) echo_success "volume ${volume} restaurado" ;;
+				2) echo_warning "o backup não contém o volume ${volume}: ele ficou vazio" ;;
+				*) error_exit "não foi possível restaurar o volume ${volume}" ;;
+			esac
+			;;
+		*)
+			error_exit "não foi possível restaurar o volume ${volume} a partir do dump .sql"
+			;;
+	esac
+
+	if [[ ${ja_rodava} -eq 0 ]]; then
+		stop_compose_service "${container}" || true
+	fi
+
+	return 0
+}
+
+# Restaura um volume do array VOLUMES_TO_CREATE_AND_RESTORE.
+#
+# A entrada tem o formato "volume" ou
+# "volume@container@volume_backup@tipo_de_banco".
+#
+# Sem o "@" o volume é restaurado do backup, como sempre foi. Com o "@" o
+# volume é restaurado a partir do arquivo .sql do volume de backup (quando
+# houver um); sem esse arquivo o backup do volume é restaurado.
+function restore_volume_entry() {
+	local entrada="$1"
+	local volume
+	local status=0
+
+	if ! parse_volume_entry "${entrada}"; then
+		error_exit "entrada inválida no array VOLUMES_TO_CREATE_AND_RESTORE: ${entrada}"
+	fi
+
+	volume="${VOLUME_ENTRY_NAME}"
+
+	# Sem o "@" o volume é restaurado do backup.
+	if is_empty "${VOLUME_ENTRY_CONTAINER}"; then
+		restore_volume "${LATEST_BACKUP_ARCHIVE}" "${volume}" || status=$?
+
+		case "${status}" in
+			0) echo_success "volume ${volume} restaurado" ;;
+			2) echo_warning "o backup não contém o volume ${volume}: ele ficou vazio" ;;
+			*) error_exit "não foi possível restaurar o volume ${volume}" ;;
+		esac
+
+		return 0
+	fi
+
+	restore_volume_from_backup_volume "${entrada}"
+}
+
+
 # **********************
 #   Image helpers
 # **********************
@@ -1035,8 +1558,23 @@ function create_external_networks() {
 # pelo caminho.
 function restore_missing_volumes() {
 	local -a volumes_a_criar=()
-	local volume
-	for volume in "${VOLUMES[@]}"; do
+	local -a entradas_a_restaurar=()
+	local -a entradas_do_config=()
+	local entrada volume
+
+	# Os volumes que só precisam ser criados.
+	for entrada in "${VOLUMES_TO_CREATE[@]+"${VOLUMES_TO_CREATE[@]}"}"; do
+		if ! parse_volume_entry "${entrada}"; then
+			error_exit "entrada inválida no array VOLUMES_TO_CREATE: ${entrada}"
+		fi
+
+		volume="${VOLUME_ENTRY_NAME}"
+
+		# O mesmo volume não é processado duas vezes.
+		if array_contains "${volume}" "${volumes_a_criar[@]+"${volumes_a_criar[@]}"}"; then
+			continue
+		fi
+
 		if volume_exists "${volume}"; then
 			echo_success "volume ${volume} já existe"
 			continue
@@ -1045,23 +1583,51 @@ function restore_missing_volumes() {
 		volumes_a_criar+=("${volume}")
 	done
 
+	# Os volumes que são criados e restaurados. O VOLUMES (o nome antigo) é
+	# o VOLUMES_TO_CREATE_AND_RESTORE de hoje.
+	entradas_do_config=("${VOLUMES_TO_CREATE_AND_RESTORE[@]+"${VOLUMES_TO_CREATE_AND_RESTORE[@]}"}")
+	entradas_do_config+=("${VOLUMES[@]+"${VOLUMES[@]}"}")
+
+	for entrada in "${entradas_do_config[@]}"; do
+		if ! parse_volume_entry "${entrada}"; then
+			error_exit "entrada inválida no array VOLUMES_TO_CREATE_AND_RESTORE: ${entrada}"
+		fi
+
+		volume="${VOLUME_ENTRY_NAME}"
+
+		if array_contains "${volume}" "${volumes_a_criar[@]+"${volumes_a_criar[@]}"}"; then
+			continue
+		fi
+
+		if volume_exists "${volume}"; then
+			echo_success "volume ${volume} já existe"
+			continue
+		fi
+
+		volumes_a_criar+=("${volume}")
+		entradas_a_restaurar+=("${entrada}")
+	done
+
 	if [[ ${#volumes_a_criar[@]} -eq 0 ]]; then
 		echo_header "Todos os volumes já existiam, nada a restaurar"
 		return 0
 	fi
 
-	echo_header "Procurando o backup dos volumes novos"
+	# O backup só é procurado quando há volume para restaurar.
+	if [[ ${#entradas_a_restaurar[@]} -gt 0 ]]; then
+		echo_header "Procurando o backup dos volumes novos"
 
-	if ! latest_backup; then
-		echo_warning "nenhum backup disponível para restaurar"
-	fi
+		if ! latest_backup; then
+			echo_warning "nenhum backup disponível para restaurar"
+		fi
 
-	# O backup do dropbox pode ser o mais recente, então a falta dele deixa o
-	# restore incompleto (com dados antigos ou sem dados nenhum). Nesse caso
-	# o usuário decide se continua mesmo assim.
-	if [[ "${DROPBOX_AVAILABLE}" != "true" ]]; then
-		if ! confirm "o backup do dropbox não está disponível. Quer continuar mesmo assim?"; then
-			error_exit "cancelado: o backup do dropbox não está disponível"
+		# O backup do dropbox pode ser o mais recente, então a falta dele deixa o
+		# restore incompleto (com dados antigos ou sem dados nenhum). Nesse caso
+		# o usuário decide se continua mesmo assim.
+		if [[ "${DROPBOX_AVAILABLE}" != "true" ]]; then
+			if ! confirm "o backup do dropbox não está disponível. Quer continuar mesmo assim?"; then
+				error_exit "cancelado: o backup do dropbox não está disponível"
+			fi
 		fi
 	fi
 
@@ -1073,6 +1639,10 @@ function restore_missing_volumes() {
 		echo_success "volume ${volume} criado"
 	done
 
+	if [[ ${#entradas_a_restaurar[@]} -eq 0 ]]; then
+		return 0
+	fi
+
 	if is_empty "${LATEST_BACKUP_ARCHIVE}"; then
 		echo_warning "nenhum backup para restaurar: os volumes criados ficaram vazios"
 		return 0
@@ -1081,22 +1651,8 @@ function restore_missing_volumes() {
 	echo_arrow "backup: ${LATEST_BACKUP_ARCHIVE}"
 	echo_header "Restaurando o último backup nos volumes criados"
 
-	local status
-	for volume in "${volumes_a_criar[@]}"; do
-		status=0
-		restore_volume "${LATEST_BACKUP_ARCHIVE}" "${volume}" || status=$?
-
-		case "${status}" in
-			0)
-				echo_success "volume ${volume} restaurado"
-				;;
-			2)
-				echo_warning "o backup não contém o volume ${volume}: ele ficou vazio"
-				;;
-			*)
-				error_exit "não foi possível restaurar o volume ${volume}"
-				;;
-		esac
+	for entrada in "${entradas_a_restaurar[@]}"; do
+		restore_volume_entry "${entrada}"
 	done
 
 	return 0

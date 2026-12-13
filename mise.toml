@@ -13,6 +13,10 @@ DROPBOX_REMOTE_PATH = "/local_proxy"
 description = "Roda os testes bats do init.sh e o teste do dockmon_configure_host.py"
 run = ["bats tests", "python3 tests/test_dockmon_configure_host.py"]
 
+[tasks."test:integration"]
+description = "Roda o teste de integração do init.sh (precisa de docker e das imagens do stack)"
+run = "bats tests/integration"
+
 [tasks.list]
 description = "Lista os scripts do repo com a descrição de cada um"
 run = '''
