@@ -402,7 +402,7 @@ bats tests/init.bats          # um arquivo só
 ### Teste de integração
 
 O restore a partir de um arquivo `.sql` tem um teste de integração em
-`tests/integration/`. Ele sobe um stack com quatro bancos (dois mysql e
+`tests/integration/`. Ele sobe um stack com cinco bancos (três mysql e
 dois postgres) e um container de backup, grava dados nos bancos, faz o
 backup, apaga os containers e os volumes e roda o `init.sh` para conferir
 que os dados voltam.
