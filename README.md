@@ -138,6 +138,11 @@ A senha do banco nunca é passada na linha de comando: o `init.sh` usa a
 variável de ambiente do próprio container do banco (`MYSQL_ROOT_PASSWORD` ou
 `POSTGRES_PASSWORD`), que não aparece nem no log do `docker compose`.
 
+> O `init.sh` acha o volume dentro do backup pelo **nome do volume**. Com o
+> `docker-volume-backup` isso quer dizer que o volume precisa estar montado
+> em `/backup/<nome do volume>` no container de backup: é o nome dessa pasta
+> no backup que o `init.sh` procura.
+
 #### Atualização das imagens
 
 O array `IMAGES_TO_UPDATE` diz quais imagens do docker hub o stack usa. Para

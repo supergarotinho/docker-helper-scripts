@@ -66,10 +66,10 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - "${INTEGRATION_DIR}/backups:/archive"
-      - mysql_bruto:/backup/mysql_bruto
-      - postgres_bruto:/backup/postgres_bruto
-      - mysql_dump_backup:/backup/mysql_dump_backup
-      - postgres_dump_backup:/backup/postgres_dump_backup
+      - mysql_bruto:/backup/${DHS_IT_PREFIX}_mysql_bruto
+      - postgres_bruto:/backup/${DHS_IT_PREFIX}_postgres_bruto
+      - mysql_dump_backup:/backup/${DHS_IT_PREFIX}_mysql_dump_backup
+      - postgres_dump_backup:/backup/${DHS_IT_PREFIX}_postgres_dump_backup
 
 volumes:
   mysql_bruto:
