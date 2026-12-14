@@ -12,7 +12,6 @@ arquivo de configuração no repo consumidor, carregado pelo `init.sh`.
 | --- | --- |
 | [`init.sh`](#initsh) | Cria as redes e os volumes externos do stack e restaura o backup em cada volume novo. |
 | [`dockmon_configure_host.py`](#dockmon_configure_hostpy) | Aponta o host local do DockMon para o socket-proxy somente-leitura. |
-| [`dump_mysql.sh`](#dump_mysqlsh) | Gera o dump `.sql` de um container mysql, para o `docker-volume-backup` guardar. |
 
 ### init.sh
 
@@ -115,7 +114,9 @@ VOLUMES_TO_CREATE_AND_RESTORE=(
 
 Com esse formato o `init.sh`:
 
-1. cria o volume de dados e o volume de backup;
+1. cria o volume de dados e o volume de backup (o volume de backup é
+   criado mesmo quando o volume de dados já existe e portanto não há
+   restore);
 2. restaura o backup no volume de backup (é de lá que vem o `.sql`);
 3. sobe **só** o container do banco (com a imagem do `docker-compose.yml`) e
    carrega o `.sql` no banco;
@@ -204,51 +205,6 @@ não é recriado se o operador o removeu de propósito.
 O script nunca derruba o stack: qualquer erro é reportado como aviso e o
 código de saída é sempre `0`.
 
-### dump_mysql.sh
-
-Ele gera o dump `.sql` de todos os bancos de um container mysql, para o
-`docker-volume-backup` guardar o arquivo no volume de backup (é de lá que o
-`init.sh` tira o dump na hora do restore).
-
-O script roda **dentro** do container do banco: ele usa o `mysqldump` e o
-cliente `mysql` da própria imagem.
-
-```bash
-dump_mysql.sh [arquivo_de_saida]
-```
-
-| Argumento | Padrão | O que é |
-| --- | --- | --- |
-| `arquivo_de_saida` | `/tmp/backup/dump.sql` | Onde o dump é escrito |
-
-A senha vem do ambiente do container (`MYSQL_ROOT_PASSWORD`). O `mysqldump`
-não aceita a senha na linha de comando sem expor ela no `ps` do container,
-então o script escreve um arquivo de opções (`/root/.my.cnf`) e o apaga no
-final - o `trap` roda mesmo quando o dump falha.
-
-#### Como usar
-
-Baixe o script (ele vai na release, veja
-[baixando os scripts](#baixando-os-scripts)) e monte ele no container do
-banco, apontando a label `docker-volume-backup.archive-pre` para ele:
-
-```yaml
-services:
-  db:
-    image: mysql:8.4
-    environment:
-      MYSQL_ROOT_PASSWORD: a-senha
-    volumes:
-      - db_data:/var/lib/mysql
-      - db_backup:/tmp/backup
-      - ./dump_mysql.sh:/usr/local/bin/dump_mysql.sh:ro
-    labels:
-      - "docker-volume-backup.archive-pre=/usr/local/bin/dump_mysql.sh"
-```
-
-O `db_backup` é o volume que o `docker-volume-backup` arquiva: é dele que o
-`init.sh` tira o `.sql` quando restaura o volume do banco.
-
 ## Releases
 
 Os scripts são publicados nas [releases](https://github.com/supergarotinho/docker-helper-scripts/releases)
@@ -279,7 +235,6 @@ testes e o empacotamento) sem criar a release.
 | --- | --- |
 | `init.sh` | script que cria as redes e os volumes externos e restaura o backup |
 | `dockmon_configure_host.py` | script que aponta o host local do dockmon para o socket-proxy |
-| `dump_mysql.sh` | script que gera o dump `.sql` dos bancos de um container mysql |
 | `docker-helper.env.example` | exemplo do arquivo de configuração do stack |
 | `docker-helper-scripts-vX.Y.Z.tar.gz` | todos os scripts juntos |
 | `checksums.txt` | sha256 de cada arquivo da release |
@@ -298,13 +253,6 @@ Da release mais recente, sem fixar a tag:
 ```bash
 curl --fail --location --output init.sh \
 	"https://github.com/supergarotinho/docker-helper-scripts/releases/latest/download/init.sh"
-```
-
-E o script do dump do mysql:
-
-```bash
-curl --fail --location --output dump_mysql.sh 	"https://github.com/supergarotinho/docker-helper-scripts/releases/latest/download/dump_mysql.sh"
-chmod +x dump_mysql.sh
 ```
 
 E o exemplo do arquivo de configuração:
@@ -358,7 +306,7 @@ CACHE_DIR="${(cd "${(dirname "${{BASH_SOURCE[0]}")" && pwd)/cache"
 
 mkdir -p "${CACHE_DIR}"
 
-for script in init.sh dockmon_configure_host.py dump_mysql.sh; do
+for script in init.sh dockmon_configure_host.py; do
 	curl --silent --show-error --fail --location \
 		--output "${CACHE_DIR}/${script}" \
 		"${BASE_URL}/${script}"
@@ -456,7 +404,7 @@ bats tests/init.bats          # um arquivo só
 ### Teste de integração
 
 O restore a partir de um arquivo `.sql` tem um teste de integração em
-`tests/integration/`. Ele sobe um stack com cinco bancos (três mysql e
+`tests/integration/`. Ele sobe um stack com quatro bancos (dois mysql e
 dois postgres) e um container de backup, grava dados nos bancos, faz o
 backup, apaga os containers e os volumes e roda o `init.sh` para conferir
 que os dados voltam.

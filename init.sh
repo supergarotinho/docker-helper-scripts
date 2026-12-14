@@ -114,6 +114,11 @@ VOLUME_ENTRY_CONTAINER=""
 VOLUME_ENTRY_BACKUP_VOLUME=""
 VOLUME_ENTRY_DB_TYPE=""
 
+# Volumes que foram criados nesta execução. É preenchido por
+# restore_missing_volumes e consultado por restore_volume_from_backup_volume
+# (para saber se o volume de backup pode ser restaurado do backup).
+VOLUMES_CRIADOS=()
+
 # Backup mais recente encontrado. É preenchido por latest_backup.
 LATEST_BACKUP_ARCHIVE=""
 
@@ -1218,14 +1223,10 @@ function restore_volume_from_backup_volume() {
 	volume_backup="${VOLUME_ENTRY_BACKUP_VOLUME}"
 	tipo="${VOLUME_ENTRY_DB_TYPE}"
 
-	# O volume de backup é criado (quando não existe) e restaurado do
-	# backup, para que o arquivo .sql esteja disponível.
-	if ! volume_exists "${volume_backup}"; then
-		if ! create_volume "${volume_backup}"; then
-			error_exit "não foi possível criar o volume de backup ${volume_backup}"
-		fi
-		echo_success "volume de backup ${volume_backup} criado"
-
+	# O volume de backup foi criado junto com os outros volumes (quando
+	# não existia). Ele só é restaurado do backup se acabou de ser criado:
+	# um volume que já existe pode ter um dump mais novo que o backup.
+	if array_contains "${volume_backup}" "${VOLUMES_CRIADOS[@]+"${VOLUMES_CRIADOS[@]}"}"; then
 		status=0
 		restore_volume "${LATEST_BACKUP_ARCHIVE}" "${volume_backup}" || status=$?
 
@@ -1600,6 +1601,15 @@ function restore_missing_volumes() {
 
 		volume="${VOLUME_ENTRY_NAME}"
 
+		# Uma entrada com "@" tem dois volumes: o de dados e o de backup.
+		# O de backup entra na lista dos volumes a criar: ele é criado
+		# quando não existe, mesmo quando o volume de dados já existe (e
+		# portanto não há restore).
+		if is_not_empty "${VOLUME_ENTRY_BACKUP_VOLUME}" \
+			&& ! array_contains "${VOLUME_ENTRY_BACKUP_VOLUME}" "${volumes_a_criar[@]+"${volumes_a_criar[@]}"}"; then
+			volumes_a_criar+=("${VOLUME_ENTRY_BACKUP_VOLUME}")
+		fi
+
 		if array_contains "${volume}" "${volumes_a_criar[@]+"${volumes_a_criar[@]}"}"; then
 			continue
 		fi
@@ -1642,6 +1652,8 @@ function restore_missing_volumes() {
 			error_exit "não foi possível criar o volume ${volume}"
 		fi
 		echo_success "volume ${volume} criado"
+
+		VOLUMES_CRIADOS+=("${volume}")
 	done
 
 	if [[ ${#entradas_a_restaurar[@]} -eq 0 ]]; then
