@@ -18,7 +18,7 @@
 # do ambiente, para o teste não colidir com outro stack da máquina.
 #
 # A senha dos bancos não aparece em lugar nenhum do compose: o dump do
-# mysql usa o arquivo /root/.my.cnf (criado e apagado pelo script do dump,
+# mysql usa o arquivo /root/.my.cnf (criado e apagado pelo dump_mysql.sh,
 # que é montado no container) e o do postgres usa a variável de ambiente do
 # próprio container.
 
@@ -43,7 +43,7 @@ services:
       - mysql_dump_backup:/tmp/backup
       - "${INTEGRATION_DIR}/dump_mysql.sh:/usr/local/bin/dump_mysql.sh:ro"
     labels:
-      - "docker-volume-backup.archive-pre=/bin/sh /usr/local/bin/dump_mysql.sh"
+      - "docker-volume-backup.archive-pre=/usr/local/bin/dump_mysql.sh"
 
   mysql_dump_5_7:
     image: mysql:5.7
@@ -57,7 +57,7 @@ services:
       - mysql_dump_5_7_backup:/tmp/backup
       - "${INTEGRATION_DIR}/dump_mysql.sh:/usr/local/bin/dump_mysql.sh:ro"
     labels:
-      - "docker-volume-backup.archive-pre=/bin/sh /usr/local/bin/dump_mysql.sh"
+      - "docker-volume-backup.archive-pre=/usr/local/bin/dump_mysql.sh"
 
   postgres_bruto:
     image: postgres:16
