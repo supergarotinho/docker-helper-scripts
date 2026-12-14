@@ -50,11 +50,13 @@ POSTGRES_PASSWORD="postgres-senha"
 # O valor gravado nos bancos (e conferido depois do restore).
 TEST_VALUE="42"
 
-# Prepara a pasta de trabalho: copia o compose do fixture, cria a pasta dos
-# backups e exporta o prefixo que o compose usa nos volumes.
+# Prepara a pasta de trabalho: copia o compose do fixture e o script do
+# dump, cria a pasta dos backups e exporta o prefixo que o compose usa nos
+# volumes.
 prepare_integration_env() {
 	mkdir -p "${INTEGRATION_DIR}" "${BACKUP_DIR}"
 	cp "${BATS_TEST_DIRNAME}/fixtures/docker-compose.yml" "${COMPOSE_FILE}"
+	cp "${BATS_TEST_DIRNAME}/fixtures/dump_mysql.sh" "${INTEGRATION_DIR}/dump_mysql.sh"
 }
 
 # Cria os volumes externos do stack. O init.sh também os cria, mas o
