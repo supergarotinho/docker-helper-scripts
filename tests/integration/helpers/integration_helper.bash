@@ -56,7 +56,8 @@ TEST_VALUE="42"
 prepare_integration_env() {
 	mkdir -p "${INTEGRATION_DIR}" "${BACKUP_DIR}"
 	cp "${BATS_TEST_DIRNAME}/fixtures/docker-compose.yml" "${COMPOSE_FILE}"
-	cp "${BATS_TEST_DIRNAME}/fixtures/dump_mysql.sh" "${INTEGRATION_DIR}/dump_mysql.sh"
+	cp "${BATS_TEST_DIRNAME}/../../dump_mysql.sh" "${INTEGRATION_DIR}/dump_mysql.sh"
+	chmod +x "${INTEGRATION_DIR}/dump_mysql.sh"
 }
 
 # Cria os volumes externos do stack. O init.sh também os cria, mas o
