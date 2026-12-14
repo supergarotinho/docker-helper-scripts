@@ -59,22 +59,16 @@ teardown_file() {
 		psql -U postgres -d postgres -c "CREATE TABLE dados (valor INT); INSERT INTO dados VALUES (${TEST_VALUE});"
 	[ "$status" -eq 0 ]
 
-	# O dump do mysql usa o arquivo de credenciais: a senha fica no
-	# container e não aparece no comando do dump.
-	cat >"${BATS_TEST_TMPDIR}/my.cnf" <<EOF
-[mysqldump]
-user=root
-password=${MYSQL_PASSWORD}
-EOF
-
-	run docker compose --file "${COMPOSE_FILE}" exec -T mysql_dump sh -c 'cat > /root/.my.cnf' <"${BATS_TEST_TMPDIR}/my.cnf"
-	[ "$status" -eq 0 ]
-
-	run docker compose --file "${COMPOSE_FILE}" exec -T mysql_dump_5_7 sh -c 'cat > /root/.my.cnf' <"${BATS_TEST_TMPDIR}/my.cnf"
-	[ "$status" -eq 0 ]
-
 	# Roda o backup.
 	run docker compose --file "${COMPOSE_FILE}" exec -T backup backup
+	[ "$status" -eq 0 ]
+
+	# O script do dump apaga o arquivo de credenciais no final: ele não
+	# fica no container depois do backup.
+	run docker compose --file "${COMPOSE_FILE}" exec -T mysql_dump sh -c '[ ! -f /root/.my.cnf ]'
+	[ "$status" -eq 0 ]
+
+	run docker compose --file "${COMPOSE_FILE}" exec -T mysql_dump_5_7 sh -c '[ ! -f /root/.my.cnf ]'
 	[ "$status" -eq 0 ]
 
 	# O backup local gravou o arquivo do backup.
