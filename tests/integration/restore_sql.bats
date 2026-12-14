@@ -29,9 +29,10 @@ teardown_file() {
 	run docker compose --file "${COMPOSE_FILE}" up --detach
 	[ "$status" -eq 0 ]
 
-	# Espera os quatro bancos ficarem prontos.
+	# Espera os cinco bancos ficarem prontos.
 	wait_for_mysql mysql_bruto
 	wait_for_mysql mysql_dump
+	wait_for_mysql mysql_dump_5_7
 	wait_for_postgres postgres_bruto
 	wait_for_postgres postgres_dump
 
@@ -44,6 +45,12 @@ teardown_file() {
 		mysql -uroot -e "CREATE DATABASE teste; CREATE TABLE teste.dados (valor INT); INSERT INTO teste.dados VALUES (${TEST_VALUE});"
 	[ "$status" -eq 0 ]
 
+	# O mysql 5.7 é um container a parte: o dump dele também traz o schema
+	# mysql (com o usuário e os grants), que o restore precisa recriar.
+	run docker compose --file "${COMPOSE_FILE}" exec -T -e MYSQL_PWD="${MYSQL_PASSWORD}" mysql_dump_5_7 \
+		mysql -uroot -e "CREATE DATABASE teste; CREATE TABLE teste.dados (valor INT); INSERT INTO teste.dados VALUES (${TEST_VALUE});"
+	[ "$status" -eq 0 ]
+
 	run docker compose --file "${COMPOSE_FILE}" exec -T postgres_bruto \
 		psql -U postgres -d postgres -c "CREATE TABLE dados (valor INT); INSERT INTO dados VALUES (${TEST_VALUE});"
 	[ "$status" -eq 0 ]
@@ -52,19 +59,16 @@ teardown_file() {
 		psql -U postgres -d postgres -c "CREATE TABLE dados (valor INT); INSERT INTO dados VALUES (${TEST_VALUE});"
 	[ "$status" -eq 0 ]
 
-	# O dump do mysql usa o arquivo de credenciais: a senha fica no
-	# container e não aparece no comando do dump.
-	cat >"${BATS_TEST_TMPDIR}/my.cnf" <<EOF
-[mysqldump]
-user=root
-password=${MYSQL_PASSWORD}
-EOF
-
-	run docker compose --file "${COMPOSE_FILE}" exec -T mysql_dump sh -c 'cat > /root/.my.cnf' <"${BATS_TEST_TMPDIR}/my.cnf"
-	[ "$status" -eq 0 ]
-
 	# Roda o backup.
 	run docker compose --file "${COMPOSE_FILE}" exec -T backup backup
+	[ "$status" -eq 0 ]
+
+	# O script do dump apaga o arquivo de credenciais no final: ele não
+	# fica no container depois do backup.
+	run docker compose --file "${COMPOSE_FILE}" exec -T mysql_dump sh -c '[ ! -f /root/.my.cnf ]'
+	[ "$status" -eq 0 ]
+
+	run docker compose --file "${COMPOSE_FILE}" exec -T mysql_dump_5_7 sh -c '[ ! -f /root/.my.cnf ]'
 	[ "$status" -eq 0 ]
 
 	# O backup local gravou o arquivo do backup.
@@ -98,21 +102,23 @@ EOF
 
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"volume ${VOLUME_MYSQL_DUMP} restaurado a partir do dump .sql"* ]]
+	[[ "$output" == *"volume ${VOLUME_MYSQL_DUMP_5_7} restaurado a partir do dump .sql"* ]]
 	[[ "$output" == *"volume ${VOLUME_POSTGRES_DUMP} restaurado a partir do dump .sql"* ]]
 	[[ "$output" == *"volume ${VOLUME_MYSQL_BRUTO} restaurado"* ]]
 	[[ "$output" == *"volume ${VOLUME_POSTGRES_BRUTO} restaurado"* ]]
 
 	# Sobe os bancos de novo para conferir os dados.
 	run docker compose --file "${COMPOSE_FILE}" up --detach \
-		mysql_bruto mysql_dump postgres_bruto postgres_dump
+		mysql_bruto mysql_dump mysql_dump_5_7 postgres_bruto postgres_dump
 	[ "$status" -eq 0 ]
 
 	wait_for_mysql mysql_bruto
 	wait_for_mysql mysql_dump
+	wait_for_mysql mysql_dump_5_7
 	wait_for_postgres postgres_bruto
 	wait_for_postgres postgres_dump
 
-	# Os dados dos quatro bancos voltaram.
+	# Os dados dos cinco bancos voltaram.
 	run docker compose --file "${COMPOSE_FILE}" exec -T -e MYSQL_PWD="${MYSQL_PASSWORD}" mysql_bruto \
 		mysql -uroot -N -e "SELECT valor FROM teste.dados"
 	[ "$status" -eq 0 ]
@@ -122,6 +128,23 @@ EOF
 		mysql -uroot -N -e "SELECT valor FROM teste.dados"
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"${TEST_VALUE}"* ]]
+
+	run docker compose --file "${COMPOSE_FILE}" exec -T -e MYSQL_PWD="${MYSQL_PASSWORD}" mysql_dump_5_7 \
+		mysql -uroot -N -e "SELECT valor FROM teste.dados"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"${TEST_VALUE}"* ]]
+
+	# O dump do 5.7 traz o schema mysql: o banco e o usuário do container
+	# precisam estar de pé depois do restore.
+	run docker compose --file "${COMPOSE_FILE}" exec -T -e MYSQL_PWD="${MYSQL_PASSWORD}" mysql_dump_5_7 \
+		mysql -uroot -N -e "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = 'db_name'"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"db_name"* ]]
+
+	run docker compose --file "${COMPOSE_FILE}" exec -T -e MYSQL_PWD="${MYSQL_PASSWORD}" mysql_dump_5_7 \
+		mysql -uroot -N -e "SELECT User FROM mysql.user WHERE User = 'username'"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"username"* ]]
 
 	run docker compose --file "${COMPOSE_FILE}" exec -T postgres_bruto \
 		psql -U postgres -d postgres -At -c "SELECT valor FROM dados"
