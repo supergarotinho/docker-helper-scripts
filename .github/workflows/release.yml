@@ -125,6 +125,7 @@ jobs:
         run: |
           set -eufo pipefail
           bash -n init.sh
+          bash -n dump_mysql.sh
           python3 -m py_compile dockmon_configure_host.py
 
       - name: Package
@@ -133,16 +134,16 @@ jobs:
           tag="${RELEASE_TAG}"
 
           mkdir -p dist
-          install -m 755 init.sh dist/init.sh
+          install -m 755 init.sh dump_mysql.sh dist/
           install -m 644 dockmon_configure_host.py docker-helper.env.example dist/
 
           tar --create --gzip --file "dist/docker-helper-scripts-${tag}.tar.gz" \
             --directory dist \
-            init.sh dockmon_configure_host.py docker-helper.env.example
+            init.sh dump_mysql.sh dockmon_configure_host.py docker-helper.env.example
 
           (
             cd dist
-            sha256sum init.sh dockmon_configure_host.py docker-helper.env.example \
+            sha256sum init.sh dump_mysql.sh dockmon_configure_host.py docker-helper.env.example \
               "docker-helper-scripts-${tag}.tar.gz" > checksums.txt
           )
 
